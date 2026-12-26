@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { and, asc, count, desc, eq, gte, lte, or, type SQL } from 'drizzle-orm';
-import { auditLogs } from '@/db/schema';
+import { auditLogs, users } from '@/db/schema';
 import { AUDIT_MODULES } from '@/shared/auditLog';
 import type { AppContextEnv } from '@/worker/types';
 import { requireAdmin, requireAuth } from '@/worker/middleware/auth';
@@ -67,26 +67,30 @@ auditLogRoutes.get('/', async (c) => {
   }
   const where = filters.length > 0 ? and(...filters) : undefined;
   const db = c.get('db');
-  const totalRow = await db.select({ total: count() }).from(auditLogs).where(where).get();
-  const total = totalRow?.total ?? 0;
   const offset = exportMode ? 0 : (page - 1) * pageSize;
-  const rows = await db
-    .select()
-    .from(auditLogs)
-    .where(where)
-    .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
-    .limit(pageSize)
-    .offset(offset)
-    .all();
-  const actors = await db
-    .selectDistinct({
-      id: auditLogs.actorUserId,
-      username: auditLogs.actorUsername,
-      fullName: auditLogs.actorFullName,
-    })
-    .from(auditLogs)
-    .orderBy(asc(auditLogs.actorFullName), asc(auditLogs.actorUsername))
-    .all();
+  const [totalRow, rows, actors] = await Promise.all([
+    db.select({ total: count() }).from(auditLogs).where(where).get(),
+    db
+      .select()
+      .from(auditLogs)
+      .where(where)
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(pageSize)
+      .offset(offset)
+      .all(),
+    exportMode
+      ? Promise.resolve([])
+      : db
+          .select({
+            id: users.id,
+            username: users.username,
+            fullName: users.fullName,
+          })
+          .from(users)
+          .orderBy(asc(users.fullName), asc(users.username))
+          .all(),
+  ]);
+  const total = totalRow?.total ?? 0;
 
   return c.json({
     logs: rows.map((row) => ({

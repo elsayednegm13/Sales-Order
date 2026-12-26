@@ -73,7 +73,7 @@ dailyOrdersRoutes.post('/', requirePermission('orders', 'create'), async (c) => 
     .get();
   if (!sheet) return c.json({ error: 'أوردر اليوم غير موجود' }, 404);
   if (sheetIsClosed(sheet.status)) {
-    return c.json({ error: 'لا يمكن إضافة طلبات إلا بعد إعادة فتح الأوردر' }, 400);
+    return c.json({ error: 'لا يمكن إضافة طلبات إلا بعد إعادة فتح الأوردر', code: 'SHEET_NOT_OPEN' }, 400);
   }
 
   const delivery = await resolveDelivery(db, parsed.data);
@@ -93,7 +93,9 @@ dailyOrdersRoutes.post('/', requirePermission('orders', 'create'), async (c) => 
     notes: parsed.data.notes ?? null,
     items: parsed.data.items,
   });
-  if (!saved.ok) return c.json({ error: saved.error }, 400);
+  if (!saved.ok) {
+    return c.json(saved.code ? { error: saved.error, code: saved.code } : { error: saved.error }, saved.status);
+  }
   await bumpCacheVersions(db, [CACHE_NAMESPACES.dashboard, CACHE_NAMESPACES.reports]);
   return c.json({ orderId: saved.orderId, dailySheetId: sheet.id }, 201);
 });
@@ -164,7 +166,7 @@ dailyOrdersRoutes.put('/:orderId', requirePermission('orders', 'edit'), async (c
   const sheet = await db.select().from(dailySheets).where(eq(dailySheets.id, existing.dailySheetId)).get();
   if (!sheet) return c.json({ error: 'أوردر اليوم غير موجود' }, 404);
   if (sheetIsClosed(sheet.status)) {
-    return c.json({ error: 'لا يمكن تعديل طلبات إلا بعد إعادة فتح الأوردر' }, 400);
+    return c.json({ error: 'لا يمكن تعديل طلبات إلا بعد إعادة فتح الأوردر', code: 'SHEET_NOT_OPEN' }, 400);
   }
   if (existing.fulfillmentStatus === 'cancelled') {
     return c.json({ error: 'لا يمكن تعديل أو استبدال أصناف طلب ملغى؛ يرجى استرجاعه أولاً' }, 400);
@@ -185,10 +187,14 @@ dailyOrdersRoutes.put('/:orderId', requirePermission('orders', 'edit'), async (c
     warehouseRef: parsed.data.warehouseRef ?? null,
     notes: parsed.data.notes ?? null,
     items: parsed.data.items,
+    expectedUpdatedAt: parsed.data.expectedUpdatedAt,
+    previousUpdatedAt: existing.updatedAt,
   });
-  if (!saved.ok) return c.json({ error: saved.error }, 400);
+  if (!saved.ok) {
+    return c.json(saved.code ? { error: saved.error, code: saved.code } : { error: saved.error }, saved.status);
+  }
   await bumpCacheVersions(db, [CACHE_NAMESPACES.dashboard, CACHE_NAMESPACES.reports]);
-  return c.json({ orderId, dailySheetId: sheet.id });
+  return c.json({ orderId, dailySheetId: sheet.id, updatedAt: saved.updatedAt });
 });
 
 dailyOrdersRoutes.delete('/:orderId', requirePermission('orders', 'delete'), async (c) => {
@@ -213,13 +219,16 @@ dailyOrdersRoutes.delete('/:orderId', requirePermission('orders', 'delete'), asy
   if (!existing) return c.json({ error: 'طلب العميل غير موجود' }, 404);
 
   if (sheetIsClosed(existing.sheetStatus)) {
-    return c.json({ error: 'لا يمكن حذف الطلب إلا بعد إعادة فتح الأوردر' }, 400);
+    return c.json({ error: 'لا يمكن حذف الطلب إلا بعد إعادة فتح الأوردر', code: 'SHEET_NOT_OPEN' }, 400);
   }
   if (existing.fulfillmentStatus === 'cancelled') {
     return c.json({ error: 'لا يمكن تعديل أو استبدال أصناف طلب ملغى؛ يرجى استرجاعه أولاً' }, 400);
   }
 
-  await deleteOrderAtomic(db, orderId, existing.dailySheetId);
+  const deleted = await deleteOrderAtomic(db, orderId, existing.dailySheetId);
+  if (!deleted.ok) {
+    return c.json(deleted.code ? { error: deleted.error, code: deleted.code } : { error: deleted.error }, deleted.status);
+  }
   const user = c.get('user');
   await recordAuditLog(db, {
     actorUserId: user.id,

@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { CopyPlus, FileSpreadsheet, MessageSquareText, Pencil, Plus, Printer, Search, Trash2 } from 'lucide-react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { CopyPlus, FileSpreadsheet, MessageSquareText, Pencil, Plus, Printer, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
 import { api, ApiClientError } from '@/client/lib/api';
 import { exportOrderSheetExcel } from '@/client/lib/sheetExport';
 import { useExcelExport } from '@/client/lib/useExcelExport';
 import { useAuth } from '@/client/contexts/AuthContext';
+import { useBranding } from '@/client/contexts/BrandingContext';
 import { useSilentAutoRefresh } from '@/client/hooks/useSilentAutoRefresh';
 import { useToast } from '@/client/components/ui/Toast';
 import { PrintSelectionModal } from '@/client/components/print/PrintSelectionModal';
@@ -77,23 +78,33 @@ function splitContainerCounts(
   return { cartons, bags };
 }
 
-function formatTotalsSummary(totals: { cartons: number; bags: number; pieces: number; kg: number }): string {
-  const parts: string[] = [];
-  if (totals.cartons > 0) parts.push(`${formatCount(totals.cartons)} كرتونة`);
-  if (totals.bags > 0) parts.push(`${formatCount(totals.bags)} كيس`);
-  if (totals.pieces > 0) parts.push(`${formatCount(totals.pieces)} قطعة`);
-  if (totals.kg > 0) parts.push(`${formatCount(totals.kg)} كجم`);
-  return parts.length > 0 ? parts.join(' · ') : '0 قطعة';
+function formatUnifiedTotals(totals: { cartons: number; bags: number; pieces: number; kg: number }): string {
+  const totalContainers = totals.cartons + totals.bags;
+  const tailParts: string[] = [];
+  if (totals.pieces > 0) tailParts.push(`${formatCount(totals.pieces)} قطعة`);
+  if (totals.kg > 0) tailParts.push(`${formatCount(totals.kg)} كجم`);
+  const tail = tailParts.length > 0 ? ` · ${tailParts.join(' · ')}` : '';
+
+  if (totals.cartons > 0 && totals.bags === 0) {
+    return `إجمالي الكراتين: ${formatCount(totals.cartons)} كرتونة${tail}`;
+  }
+  if (totals.bags > 0 && totals.cartons === 0) {
+    return `إجمالي الأكياس: ${formatCount(totals.bags)} كيس${tail}`;
+  }
+  if (totals.cartons > 0 && totals.bags > 0) {
+    return `إجمالي الطلب: ${formatCount(totalContainers)} (${formatCount(totals.cartons)} كرتونة + ${formatCount(totals.bags)} كيس)${tail}`;
+  }
+  return `إجمالي الطلب: ${tailParts.length > 0 ? tailParts.join(' · ') : '0 قطعة'}`;
 }
 
 function orderSubtotalLabel(order: ClientOrderDetailDTO): string {
   const { cartons, bags } = splitContainerCounts(order.items, order.totalCartons);
-  return `الإجمالي: ${formatTotalsSummary({
+  return formatUnifiedTotals({
     cartons,
     bags,
     pieces: order.totalPieces,
     kg: order.totalWeightKg,
-  })}`;
+  });
 }
 
 function deliveryLabel(order: ClientOrderDetailDTO): string {
@@ -111,56 +122,115 @@ function displayDeliveryPhone(order: ClientOrderDetailDTO): string {
   return order.deliveryPhone.trim() || (order.deliveryType === 'sub_merchant' ? order.subMerchantPhone?.trim() || '' : '');
 }
 
-function formatWhatsAppItemLine(item: ClientOrderDetailDTO['items'][number], idx: number): string {
-  let qtyText: string;
+function normalizeWhatsAppPhone(raw: string): string {
+  const western = raw.replace(/[٠-٩۰-۹]/g, (digit) => {
+    const map = '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹';
+    const idx = map.indexOf(digit);
+    return idx >= 0 ? String(idx % 10) : digit;
+  });
+  let digits = western.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (/^01[0125]\d{8}$/.test(digits)) return `2${digits}`;
+  if (/^1[0125]\d{8}$/.test(digits)) return `20${digits}`;
+  return digits.length >= 10 ? digits : '';
+}
+
+function buildWhatsAppShareUrl(phone: string, message: string): string {
+  const normalized = normalizeWhatsAppPhone(phone);
+  const encoded = encodeURIComponent(message);
+  return normalized ? `https://wa.me/${normalized}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+function formatWhatsAppRecipient(order: ClientOrderDetailDTO): string {
+  if (order.deliveryType === 'sub_merchant') {
+    return order.recipientName?.trim() || order.subMerchantName?.trim() || '';
+  }
+  const customRecipient = order.recipientName?.trim() || '';
+  if (customRecipient && customRecipient !== order.customerName.trim()) {
+    return customRecipient;
+  }
+  return '';
+}
+
+function formatWhatsAppItemBlock(item: ClientOrderDetailDTO['items'][number], idx: number): string[] {
+  const block: string[] = [`${idx + 1}. *${item.productName.trim()}*`];
   if (item.orderMode === 'kg') {
     const parts: string[] = [];
     if (item.totalPieces > 0) parts.push(`${formatCount(item.totalPieces)} قطعة`);
-    parts.push(`${formatCount(item.weightKg)} كجم`);
-    qtyText = parts.join(' · ');
+    if (item.weightKg > 0) parts.push(`*${formatCount(item.weightKg)} كجم*`);
+    if (parts.length > 0) block.push(`   • ${parts.join(' · ')}`);
   } else if (item.orderMode === 'piece') {
-    qtyText = `${formatCount(item.totalPieces)} قطعة`;
+    if (item.totalPieces > 0) block.push(`   • *${formatCount(item.totalPieces)} قطعة*`);
   } else {
     const unitLabel = item.orderMode === 'bag' ? 'كيس' : 'كرتونة';
-    qtyText = `${formatCount(item.cartonsQty)} ${unitLabel} (${formatCount(item.totalPieces)} قطعة)`;
+    const packingPart = item.packingCapacitySnapshot > 0 ? ` (تعبئة ${formatCount(item.packingCapacitySnapshot)})` : '';
+    const piecesPart = item.totalPieces > 0 ? ` = *${formatCount(item.totalPieces)} قطعة*` : '';
+    if (item.cartonsQty > 0 || item.totalPieces > 0) {
+      block.push(`   • ${formatCount(item.cartonsQty)} ${unitLabel}${packingPart}${piecesPart}`);
+    }
   }
-  const notePart = item.notes?.trim() ? ` — ${item.notes.trim()}` : '';
-  return `${idx + 1}. ${item.productName} (${item.productCode}) — ${qtyText}${notePart}`;
+  const itemNote = item.notes?.trim() ?? '';
+  if (itemNote) {
+    block.push(`   _ملاحظة: ${itemNote}_`);
+  }
+  return block;
 }
 
-function formatWhatsAppOrderSummary(sheetNumber: string, index: number, order: ClientOrderDetailDTO): string {
-  const summaryLines: string[] = [];
+function formatWhatsAppOrderSummary(
+  companyName: string | null | undefined,
+  sheetNumber: string,
+  index: number,
+  order: ClientOrderDetailDTO,
+): string {
+  const brand = companyName?.trim() || 'NaNa Secret';
   const statusSuffix =
     order.fulfillmentStatus === 'cancelled'
       ? ' [ملغي]'
       : order.fulfillmentStatus === 'dispatched'
         ? ' [تم الخروج]'
         : '';
-  summaryLines.push(`أوردر #${sheetNumber}/${index}${statusSuffix}`);
-  summaryLines.push(`العميل: ${order.customerName} (${order.customerCode})`);
+  const summaryLines: string[] = [
+    `*${brand} — تفاصيل الطلب*`,
+    `رقم الطلب: #${sheetNumber}/${index}${statusSuffix}`,
+    `العميل: *${order.customerName.trim()}*`,
+  ];
 
-  const phone = displayDeliveryPhone(order);
-  summaryLines.push(`التسليم: ${deliveryLabel(order)}${phone ? ` — ${phone}` : ''}`);
-  if (order.deliveryLocation.trim()) {
-    summaryLines.push(`العنوان: ${order.deliveryLocation.trim()}`);
+  const recipient = formatWhatsAppRecipient(order);
+  if (recipient) {
+    summaryLines.push(`📦 *المستلم:* ${recipient}`);
   }
 
-  const logisticsParts: string[] = [];
-  if (order.representativeName?.trim()) logisticsParts.push(`المندوب: ${order.representativeName.trim()}`);
-  if (order.trucksCount > 0) logisticsParts.push(`السيارات: ${formatCount(order.trucksCount)}`);
-  if (order.warehouseRef?.trim()) logisticsParts.push(`مرجع المخزن: ${order.warehouseRef.trim()}`);
-  if (logisticsParts.length > 0) {
-    summaryLines.push(logisticsParts.join(' · '));
+  const location = order.deliveryLocation.trim();
+  if (location) {
+    summaryLines.push(`📍 *العنوان:* ${location}`);
   }
 
-  summaryLines.push('الأصناف:');
+  const metaParts: string[] = [];
+  if (order.trucksCount > 0) metaParts.push(`🚚 *السيارات:* ${formatCount(order.trucksCount)}`);
+  const rep = order.representativeName?.trim() ?? '';
+  if (rep) metaParts.push(`*المندوب:* ${rep}`);
+  const warehouse = order.warehouseRef?.trim() ?? '';
+  if (warehouse) metaParts.push(`*المخزن:* ${warehouse}`);
+  if (metaParts.length > 0) {
+    summaryLines.push(metaParts.join(' · '));
+  }
+
+  summaryLines.push('');
+  summaryLines.push('*الأصناف:*');
   order.items.forEach((item, idx) => {
-    summaryLines.push(formatWhatsAppItemLine(item, idx));
+    summaryLines.push(...formatWhatsAppItemBlock(item, idx));
   });
-  summaryLines.push(orderSubtotalLabel(order));
-  if (order.notes?.trim()) {
-    summaryLines.push(`ملاحظات: ${order.notes.trim()}`);
+
+  summaryLines.push('');
+  summaryLines.push(`📊 *${orderSubtotalLabel(order)}*`);
+
+  const orderNote = order.notes?.trim() ?? '';
+  if (orderNote) {
+    summaryLines.push(`📝 *ملاحظات:* ${orderNote}`);
   }
+
+  summaryLines.push('شكراً لتعاملكم معنا، وجارٍ المتابعة والتجهيز.');
   return summaryLines.join('\n');
 }
 
@@ -251,8 +321,10 @@ function blankLine(): DraftLine {
 
 export function DailySheetDetailPage() {
   const { sheetId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const id = Number(sheetId);
   const { user } = useAuth();
+  const { settings } = useBranding();
   const { notify } = useToast();
   const canEditSheet = user?.role === 'admin' || Boolean(user?.permissions.dailySheets.edit);
   const canCloseSheet = user?.role === 'admin' || Boolean(user?.permissions.dailySheets.close);
@@ -276,7 +348,10 @@ export function DailySheetDetailPage() {
   const [sheetDate, setSheetDate] = useState('');
   const [notes, setNotes] = useState('');
   const [status, setStatus] = useState<'open' | 'closed' | 'archived'>('open');
-  const [editor, setEditor] = useState<null | { orderId?: number }>(null);
+  const [editor, setEditor] = useState<null | { orderId?: number; expectedUpdatedAt?: string }>(null);
+  const [editorConflict, setEditorConflict] = useState<string | null>(null);
+  const [sheetConflict, setSheetConflict] = useState<string | null>(null);
+  const [highlightedOrderId, setHighlightedOrderId] = useState<number | null>(null);
   const [customerId, setCustomerId] = useState('');
   const [deliveryType, setDeliveryType] = useState<DeliveryType>('client_warehouse');
   const [subMerchantId, setSubMerchantId] = useState('');
@@ -323,8 +398,8 @@ export function DailySheetDetailPage() {
   const [quickProductError, setQuickProductError] = useState<string | null>(null);
   const [quickProductSaving, setQuickProductSaving] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!Number.isFinite(id)) return;
+  const load = useCallback(async (): Promise<DailySheetDetailDTO | null> => {
+    if (!Number.isFinite(id)) return null;
     if (!loadedOnce.current) setIsLoading(true);
     try {
       const [sheetRes, productRes, customerRes] = await Promise.all([
@@ -332,9 +407,9 @@ export function DailySheetDetailPage() {
         api.products.list({ isActive: true, sort: 'code' }),
         api.customers.list({ includeSubMerchants: true }),
       ]);
-      if (sheetRes.notModified) return;
+      if (sheetRes.notModified) return null;
       etagRef.current = sheetRes.etag;
-      setSheet({
+      const normalizedSheet: DailySheetDetailDTO = {
         ...sheetRes.data.sheet,
         orders: [...sheetRes.data.sheet.orders]
           .sort((a, b) => a.id - b.id)
@@ -342,16 +417,19 @@ export function DailySheetDetailPage() {
             ...order,
             items: [...order.items].sort((a, b) => a.id - b.id),
           })),
-      });
-      const loadedSheet = sheetRes.data.sheet;
-      setSheetNumber(loadedSheet.sheetNumber);
-      setSheetDate(loadedSheet.sheetDate);
-      setNotes(loadedSheet.notes ?? '');
-      setStatus(loadedSheet.status);
+      };
+      setSheet(normalizedSheet);
+      setSheetNumber(normalizedSheet.sheetNumber);
+      setSheetDate(normalizedSheet.sheetDate);
+      setNotes(normalizedSheet.notes ?? '');
+      setStatus(normalizedSheet.status);
+      setSheetConflict(null);
       setProducts(productRes.products);
       setCustomers(customerRes.customers);
+      return normalizedSheet;
     } catch (err) {
       notify(err instanceof ApiClientError ? err.message : 'تعذر تحميل الأوردر', 'error');
+      return null;
     } finally {
       loadedOnce.current = true;
       setIsLoading(false);
@@ -404,6 +482,38 @@ export function DailySheetDetailPage() {
     const timer = window.setTimeout(() => setDebouncedOrderQuery(orderQuery), 150);
     return () => window.clearTimeout(timer);
   }, [orderQuery]);
+
+  const targetOrderParam = searchParams.get('orderId');
+  useEffect(() => {
+    if (!targetOrderParam || !sheet) return;
+    const targetId = Number.parseInt(targetOrderParam, 10);
+    if (!Number.isFinite(targetId)) return;
+    const match = sheet.orders.find((order) => order.id === targetId);
+    if (!match) return;
+
+    setOrderQuery('');
+    setDebouncedOrderQuery('');
+    setFulfillmentFilter('all');
+    setHighlightedOrderId(targetId);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('orderId');
+    setSearchParams(nextParams, { replace: true });
+
+    const raf = window.requestAnimationFrame(() => {
+      document.querySelector(`[data-order-anchor="${targetId}"]`)?.scrollIntoView({
+        block: 'center',
+        behavior: 'smooth',
+      });
+    });
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedOrderId((current) => (current === targetId ? null : current));
+    }, 2500);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(clearTimer);
+    };
+  }, [searchParams, setSearchParams, sheet, targetOrderParam]);
 
   const indexedOrders = useMemo(
     () => (sheet?.orders ?? []).map((order, index) => ({ order, index: index + 1 })),
@@ -525,6 +635,7 @@ export function DailySheetDetailPage() {
     setOrderNotes(initialDraft.orderNotes);
     setLines(initialLines);
     setFormError(null);
+    setEditorConflict(null);
     setDiscardConfirmOpen(false);
     setInitialDraftSnapshot(serializeOrderDraft(initialDraft));
   }, []);
@@ -555,6 +666,7 @@ export function DailySheetDetailPage() {
     setOrderNotes(draft.orderNotes);
     setLines(draftLines);
     setFormError(null);
+    setEditorConflict(null);
     setDiscardConfirmOpen(false);
     setInitialDraftSnapshot(serializeOrderDraft(draft));
   }, []);
@@ -569,7 +681,7 @@ export function DailySheetDetailPage() {
       weightKg: item.weightKg ? String(item.weightKg) : '',
       notes: item.notes ?? '',
     }));
-    setEditor({ orderId: order.id });
+    setEditor({ orderId: order.id, expectedUpdatedAt: order.updatedAt });
     applyOrderDraft(order, draftLines.length > 0 ? draftLines : [blankLine()]);
   }, [applyOrderDraft]);
 
@@ -599,6 +711,7 @@ export function DailySheetDetailPage() {
 
   const closeEditorImmediately = useCallback(() => {
     setDiscardConfirmOpen(false);
+    setEditorConflict(null);
     if (editor?.orderId) anchorOrderId.current = editor.orderId;
     setEditor(null);
     setInitialDraftSnapshot(null);
@@ -684,13 +797,19 @@ export function DailySheetDetailPage() {
     savingOrderRef.current = true;
     const next = sheet.status === 'closed' ? 'open' : 'closed';
     setIsSaving(true);
+    setSheetConflict(null);
     try {
-      await api.dailySheets.update(sheet.id, { status: next });
+      await api.dailySheets.update(sheet.id, { status: next, expectedUpdatedAt: sheet.updatedAt });
       setStatus(next);
       notify(next === 'closed' ? 'تم إغلاق الأوردر' : 'تمت إعادة فتح الأوردر');
       await load();
     } catch (err) {
-      notify(err instanceof ApiClientError ? err.message : 'تعذر تغيير حالة الأوردر', 'error');
+      if (err instanceof ApiClientError && err.status === 409 && err.code === 'CONFLICT') {
+        setSheetConflict(err.message);
+        notify(err.message, 'error');
+      } else {
+        notify(err instanceof ApiClientError ? err.message : 'تعذر تغيير حالة الأوردر', 'error');
+      }
     } finally {
       savingOrderRef.current = false;
       setIsSaving(false);
@@ -702,23 +821,55 @@ export function DailySheetDetailPage() {
     if (!sheet) return;
     savingOrderRef.current = true;
     setIsSaving(true);
+    setSheetConflict(null);
     try {
       await api.dailySheets.update(sheet.id, {
         sheetNumber: sheetNumber.trim(),
         sheetDate,
         notes: notes.trim() || null,
         status,
+        expectedUpdatedAt: sheet.updatedAt,
       });
       notify('تم حفظ بيانات الأوردر');
       setSheetMetaOpen(false);
       await load();
     } catch (err) {
-      notify(err instanceof ApiClientError ? err.message : 'تعذر حفظ الأوردر', 'error');
+      if (err instanceof ApiClientError && err.status === 409 && err.code === 'CONFLICT') {
+        setSheetConflict(err.message);
+        notify(err.message, 'error');
+      } else {
+        notify(err instanceof ApiClientError ? err.message : 'تعذر حفظ الأوردر', 'error');
+      }
     } finally {
       savingOrderRef.current = false;
       setIsSaving(false);
     }
   };
+
+  const handleRefreshOrderConflict = useCallback(async () => {
+    const orderId = editor?.orderId;
+    const refreshed = await load();
+    setEditorConflict(null);
+    if (!orderId || !refreshed) return;
+    if (refreshed.status !== 'open') {
+      closeEditorImmediately();
+      notify('تم إغلاق الأوردر من مستخدم آخر', 'error');
+      return;
+    }
+    const latestOrder = refreshed.orders.find((item) => item.id === orderId);
+    if (!latestOrder) {
+      closeEditorImmediately();
+      notify('تم حذف هذا الطلب من مستخدم آخر', 'error');
+      return;
+    }
+    if (latestOrder.fulfillmentStatus === 'cancelled') {
+      closeEditorImmediately();
+      notify('تم إلغاء هذا الطلب من مستخدم آخر', 'error');
+      return;
+    }
+    openEdit(latestOrder);
+    notify('تم تحديث بيانات الطلب إلى أحدث نسخة');
+  }, [closeEditorImmediately, editor?.orderId, load, notify, openEdit]);
 
   const saveOrder = async (event: FormEvent) => {
     event.preventDefault();
@@ -755,6 +906,7 @@ export function DailySheetDetailPage() {
     }
     setIsSaving(true);
     setFormError(null);
+    setEditorConflict(null);
     const payload = {
       customerId: Number(customerId),
       deliveryType,
@@ -771,7 +923,10 @@ export function DailySheetDetailPage() {
     try {
       if (editor?.orderId) {
         anchorOrderId.current = editor.orderId;
-        await api.dailyOrders.update(editor.orderId, payload);
+        await api.dailyOrders.update(editor.orderId, {
+          ...payload,
+          expectedUpdatedAt: editor.expectedUpdatedAt,
+        });
         notify('تم تحديث الطلب واستبدال الأصناف');
       } else {
         await api.dailyOrders.create({ ...payload, dailySheetId: sheet.id });
@@ -779,10 +934,16 @@ export function DailySheetDetailPage() {
       }
       setDiscardConfirmOpen(false);
       setInitialDraftSnapshot(null);
+      setEditorConflict(null);
       setEditor(null);
       await load();
     } catch (err) {
-      setFormError(err instanceof ApiClientError ? err.message : 'تعذر حفظ الطلب');
+      if (err instanceof ApiClientError && err.status === 409) {
+        setEditorConflict(err.message);
+        notify(err.message, 'error');
+      } else {
+        setFormError(err instanceof ApiClientError ? err.message : 'تعذر حفظ الطلب');
+      }
     } finally {
       savingOrderRef.current = false;
       setIsSaving(false);
@@ -832,12 +993,18 @@ export function DailySheetDetailPage() {
   }, [removeOrder]);
 
   const handleCopyWhatsApp = useCallback((currentSheetNumber: string, index: number, order: ClientOrderDetailDTO) => {
-    const text = formatWhatsAppOrderSummary(currentSheetNumber, index, order);
+    const text = formatWhatsAppOrderSummary(settings.companyName, currentSheetNumber, index, order);
     void copyTextToClipboard(text).then((ok) => {
       if (ok) notify('تم نسخ ملخص الطلب');
       else notify('تعذر نسخ ملخص الطلب', 'error');
     });
-  }, [notify]);
+  }, [notify, settings.companyName]);
+
+  const handleShareWhatsApp = useCallback((currentSheetNumber: string, index: number, order: ClientOrderDetailDTO) => {
+    const text = formatWhatsAppOrderSummary(settings.companyName, currentSheetNumber, index, order);
+    const url = buildWhatsAppShareUrl(displayDeliveryPhone(order), text);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }, [settings.companyName]);
 
   const submitConfirm = async () => {
     if (!pendingConfirm || confirmBusy) return;
@@ -978,8 +1145,10 @@ export function DailySheetDetailPage() {
       orderNotes={orderNotes}
       lines={lines}
       formError={formError}
+      conflictMessage={editorConflict}
+      onRefreshConflict={editor?.orderId ? () => void handleRefreshOrderConflict() : undefined}
       isSaving={isSaving}
-      liveLabel={`المعاينة: ${formatCount(liveTotals.cartons)} كرتونة${liveTotals.bags > 0 ? ` · ${formatCount(liveTotals.bags)} كيس` : ''} · ${formatCount(liveTotals.pieces)} قطعة${liveTotals.kg > 0 ? ` · ${formatCount(liveTotals.kg)} كجم` : ''}`}
+      liveLabel={`المعاينة: ${formatUnifiedTotals(liveTotals)}`}
       onCustomer={(customer) => {
         setCustomerId(String(customer.id));
         setSubMerchantId('');
@@ -1101,12 +1270,14 @@ export function DailySheetDetailPage() {
           <div className="inline-flex flex-wrap items-center self-start overflow-hidden rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 lg:shrink-0 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
             <span className="tabular-nums px-3 py-1.5">الطلبات: {formatCount(sheet.orders.length - fulfillmentCounts.cancelled)}</span>
             <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
-            <span className="tabular-nums px-3 py-1.5">الكراتين: {formatCount(sheetContainerTotals.cartons)}</span>
-            {sheetContainerTotals.bags > 0 && (
-              <>
-                <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
-                <span className="tabular-nums px-3 py-1.5">الأكياس: {formatCount(sheetContainerTotals.bags)}</span>
-              </>
+            {sheetContainerTotals.cartons > 0 && sheetContainerTotals.bags > 0 ? (
+              <span className="tabular-nums px-3 py-1.5">
+                الإجمالي: {formatCount(sheetContainerTotals.cartons + sheetContainerTotals.bags)} ({formatCount(sheetContainerTotals.cartons)} كرتونة + {formatCount(sheetContainerTotals.bags)} كيس)
+              </span>
+            ) : sheetContainerTotals.bags > 0 ? (
+              <span className="tabular-nums px-3 py-1.5">الأكياس: {formatCount(sheetContainerTotals.bags)}</span>
+            ) : (
+              <span className="tabular-nums px-3 py-1.5">الكراتين: {formatCount(sheetContainerTotals.cartons)}</span>
             )}
             <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
             <span className="tabular-nums px-3 py-1.5">القطع: {formatCount(sheet.totalPieces)}</span>
@@ -1114,6 +1285,22 @@ export function DailySheetDetailPage() {
             <span className="tabular-nums px-3 py-1.5">الوزن: {formatCount(sheet.totalWeightKg)} كجم</span>
           </div>
         </div>
+        {sheetConflict && (
+          <div
+            role="alert"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 dark:border-amber-700/80 dark:bg-amber-950/50 dark:text-amber-100"
+          >
+            <span>{sheetConflict}</span>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-600 px-2.5 text-[11px] font-bold text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+            >
+              <RefreshCw className="h-3 w-3" />
+              تحديث البيانات
+            </button>
+          </div>
+        )}
         {sheetMetaOpen && (canEditSheet || canCloseSheet || canArchive) && (
           <div className="mt-3 grid grid-cols-1 items-end gap-2 border-t border-slate-200 pt-3 md:grid-cols-12 dark:border-slate-800">
             <label className="text-[11px] font-medium text-slate-500 md:col-span-2 dark:text-slate-400">رقم الأوردر
@@ -1207,10 +1394,12 @@ export function DailySheetDetailPage() {
                 onToggleFulfillment={handleToggleFulfillment}
                 onRequestCancel={handleRequestCancel}
                 onRequestRestore={handleRequestRestore}
+                highlighted={highlightedOrderId === order.id}
                 onEdit={openEdit}
                 onDuplicate={duplicateOrder}
                 onDelete={handleDeleteOrder}
                 onCopyWhatsApp={handleCopyWhatsApp}
+                onShareWhatsApp={handleShareWhatsApp}
               />
             );
           })}
@@ -1379,6 +1568,7 @@ const OrderCard = memo(function OrderCard({
   canEditOrder,
   canCreateOrder,
   canDeleteOrder,
+  highlighted,
   onToggleFulfillment,
   onRequestCancel,
   onRequestRestore,
@@ -1386,12 +1576,14 @@ const OrderCard = memo(function OrderCard({
   onDuplicate,
   onDelete,
   onCopyWhatsApp,
+  onShareWhatsApp,
 }: {
   order: ClientOrderDetailDTO;
   index: number;
   sheetNumber: string;
   sheetStatus: 'open' | 'closed' | 'archived';
   locked: boolean;
+  highlighted: boolean;
   canFulfillOrder: boolean;
   canCancelOrder: boolean;
   canEditOrder: boolean;
@@ -1404,6 +1596,7 @@ const OrderCard = memo(function OrderCard({
   onDuplicate: (order: ClientOrderDetailDTO) => void;
   onDelete: (orderId: number) => void;
   onCopyWhatsApp: (sheetNumber: string, index: number, order: ClientOrderDetailDTO) => void;
+  onShareWhatsApp: (sheetNumber: string, index: number, order: ClientOrderDetailDTO) => void;
 }) {
   const displayPhone = displayDeliveryPhone(order);
   const archived = sheetStatus === 'archived';
@@ -1421,7 +1614,7 @@ const OrderCard = memo(function OrderCard({
   return (
     <article
       data-order-anchor={order.id}
-      className={`overflow-hidden rounded-xl border shadow-2xs transition-shadow hover:shadow-md ${cancelled ? 'border-red-200 bg-red-50/70 dark:border-red-900/70 dark:bg-red-950/30' : 'border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900'} ${statusStripClass}`}
+      className={`overflow-hidden rounded-xl border shadow-2xs transition-all hover:shadow-md ${cancelled ? 'border-red-200 bg-red-50/70 dark:border-red-900/70 dark:bg-red-950/30' : 'border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900'} ${statusStripClass} ${highlighted ? 'ring-2 ring-blue-500 ring-offset-2 dark:ring-blue-400 dark:ring-offset-slate-950' : ''}`}
     >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 bg-slate-50/90 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-800/60">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -1475,8 +1668,17 @@ const OrderCard = memo(function OrderCard({
           <div className="no-print inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-800">
             <button
               type="button"
-              title="نسخ ملخص واتساب"
-              aria-label="نسخ ملخص واتساب"
+              title="إرسال لواتساب"
+              aria-label="إرسال لواتساب"
+              onClick={() => onShareWhatsApp(sheetNumber, index, order)}
+              className={`${iconActionClass} text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/70 dark:hover:text-emerald-100`}
+            >
+              <Send className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="نسخ ملخص الطلب"
+              aria-label="نسخ ملخص الطلب"
               onClick={() => onCopyWhatsApp(sheetNumber, index, order)}
               className={`${iconActionClass} hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/70 dark:hover:text-emerald-200`}
             >

@@ -46,39 +46,84 @@ function filled(value: string | null | undefined): value is string {
 }
 
 function storedPacking(itemType: ItemType, packing: number | null | undefined): number {
-  if (itemType === 'piece' || itemType === 'kg') return 1;
+  if (itemType === 'piece' || itemType === 'kg') return 0;
   return packing && packing > 0 ? packing : 1;
 }
 
-async function runStatements(
-  statements: Array<Promise<unknown>>,
-  onUnique?: () => void,
+interface BoundStatement {
+  sql: string;
+  params: unknown[];
+}
+
+interface CodedUpdateStatement {
+  code: string;
+  statement: BoundStatement;
+}
+
+function d1Client(db: AppDatabase): D1Database {
+  return (db as AppDatabase & { $client: D1Database }).$client;
+}
+
+const UPDATE_BATCH_SIZE = 30;
+const INSERT_ROWS_PER_STMT = 8;
+const INSERT_STMTS_PER_BATCH = 4;
+
+async function runBatchedUpdates(
+  db: AppDatabase,
+  items: CodedUpdateStatement[],
+  onUnique: (code: string) => void,
 ): Promise<void> {
-  for (let index = 0; index < statements.length; index += 20) {
-    const chunk = statements.slice(index, index + 20);
-    for (const statement of chunk) {
-      try {
-        await statement;
-      } catch (error) {
-        if (!isUniqueConstraintError(error) || !onUnique) throw error;
-        onUnique();
+  if (items.length === 0) return;
+  const client = d1Client(db);
+  for (let index = 0; index < items.length; index += UPDATE_BATCH_SIZE) {
+    const batch = items.slice(index, index + UPDATE_BATCH_SIZE);
+    try {
+      await client.batch(
+        batch.map((entry) => client.prepare(entry.statement.sql).bind(...entry.statement.params)),
+      );
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) throw error;
+      for (const entry of batch) {
+        try {
+          await client.prepare(entry.statement.sql).bind(...entry.statement.params).run();
+        } catch (rowError) {
+          if (!isUniqueConstraintError(rowError)) throw rowError;
+          onUnique(entry.code);
+        }
       }
     }
   }
 }
 
-async function insertInChunks<T>(
+async function runBatchedInserts<T>(
+  db: AppDatabase,
   rows: T[],
-  write: (chunk: T[]) => Promise<unknown>,
+  toSql: (chunk: T[]) => BoundStatement,
   onConflict: (row: T) => void,
 ): Promise<void> {
-  for (let index = 0; index < rows.length; index += 8) {
-    const chunk = rows.slice(index, index + 8);
+  if (rows.length === 0) return;
+  const client = d1Client(db);
+  const rowsPerBatch = INSERT_ROWS_PER_STMT * INSERT_STMTS_PER_BATCH;
+  for (let batchStart = 0; batchStart < rows.length; batchStart += rowsPerBatch) {
+    const batchRows = rows.slice(batchStart, batchStart + rowsPerBatch);
+    const prepared: D1PreparedStatement[] = [];
+    for (let offset = 0; offset < batchRows.length; offset += INSERT_ROWS_PER_STMT) {
+      const stmt = toSql(batchRows.slice(offset, offset + INSERT_ROWS_PER_STMT));
+      prepared.push(client.prepare(stmt.sql).bind(...stmt.params));
+    }
     try {
-      await write(chunk);
+      await client.batch(prepared);
     } catch (error) {
       if (!isUniqueConstraintError(error)) throw error;
-      for (const row of chunk) onConflict(row);
+      for (const row of batchRows) {
+        const single = toSql([row]);
+        try {
+          await client.prepare(single.sql).bind(...single.params).run();
+        } catch (rowError) {
+          if (!isUniqueConstraintError(rowError)) throw rowError;
+          onConflict(row);
+        }
+      }
     }
   }
 }
@@ -106,7 +151,7 @@ export async function importProducts(
   let created = 0;
   let updated = 0;
   const inserts: Array<typeof products.$inferInsert> = [];
-  const updates: Array<Promise<unknown>> = [];
+  const updates: CodedUpdateStatement[] = [];
 
   for (const item of items) {
     const code = item.code.trim().toUpperCase();
@@ -157,24 +202,29 @@ export async function importProducts(
     if (selected.has('category') && item.category) patch.category = item.category;
     if (selected.has('grade') && item.grade) patch.grade = item.grade;
     if (selected.has('itemType') && item.itemType) patch.itemType = item.itemType;
-    if (selected.has('packingCapacity') && item.packingCapacity) {
+    if (selected.has('packingCapacity') && item.packingCapacity !== null && item.packingCapacity !== undefined) {
       patch.packingCapacity = storedPacking(patch.itemType ?? current.itemType, item.packingCapacity);
     } else if (patch.itemType === 'piece' || patch.itemType === 'kg') {
-      patch.packingCapacity = 1;
+      patch.packingCapacity = 0;
     }
     if (selected.has('weight') && filled(item.weight)) patch.weight = item.weight.trim();
     if (selected.has('isActive') && item.isActive !== null && item.isActive !== undefined) patch.isActive = item.isActive;
-    updates.push(db.update(products).set(patch).where(eq(products.id, current.id)));
+    updates.push({ code, statement: db.update(products).set(patch).where(eq(products.id, current.id)).toSQL() });
     updated += 1;
   }
 
-  await insertInChunks(inserts, (chunk) => db.insert(products).values(chunk), (row) => {
-    created -= 1;
-    errors.push({ code: row.code, message: 'كود الصنف مسجّل مسبقاً لمنتج آخر' });
-  });
-  await runStatements(updates, () => {
+  await runBatchedInserts(
+    db,
+    inserts,
+    (chunk) => db.insert(products).values(chunk).toSQL(),
+    (row) => {
+      created -= 1;
+      errors.push({ code: row.code, message: 'كود الصنف مسجّل مسبقاً لمنتج آخر' });
+    },
+  );
+  await runBatchedUpdates(db, updates, (code) => {
     updated -= 1;
-    errors.push({ code: '—', message: 'كود الصنف مسجّل مسبقاً لمنتج آخر' });
+    errors.push({ code, message: 'كود الصنف مسجّل مسبقاً لمنتج آخر' });
   });
   return { created, updated, errors };
 }
@@ -198,7 +248,7 @@ export async function importCustomers(
     .all();
   const byCode = new Map(existingCustomers.map((row) => [row.clientCode.toLowerCase(), row]));
   const customerInserts: Array<typeof customers.$inferInsert> = [];
-  const customerUpdates: Array<Promise<unknown>> = [];
+  const customerUpdates: CodedUpdateStatement[] = [];
 
   for (const row of customerRows) {
     const clientCode = row.clientCode.trim().toUpperCase();
@@ -235,18 +285,26 @@ export async function importCustomers(
     if (customerFields.has('defaultPhone') && filled(row.defaultPhone)) patch.defaultPhone = row.defaultPhone.trim();
     if (customerFields.has('representativeName') && filled(row.representativeName)) patch.representativeName = row.representativeName.trim();
     if (current.id > 0) {
-      customerUpdates.push(db.update(customers).set(patch).where(eq(customers.id, current.id)));
+      customerUpdates.push({
+        code: clientCode,
+        statement: db.update(customers).set(patch).where(eq(customers.id, current.id)).toSQL(),
+      });
       updated += 1;
     }
   }
 
-  await insertInChunks(customerInserts, (chunk) => db.insert(customers).values(chunk), (row) => {
-    created -= 1;
-    errors.push({ code: row.clientCode, message: 'كود العميل مسجّل مسبقاً لعميل آخر' });
-  });
-  await runStatements(customerUpdates, () => {
+  await runBatchedInserts(
+    db,
+    customerInserts,
+    (chunk) => db.insert(customers).values(chunk).toSQL(),
+    (row) => {
+      created -= 1;
+      errors.push({ code: row.clientCode, message: 'كود العميل مسجّل مسبقاً لعميل آخر' });
+    },
+  );
+  await runBatchedUpdates(db, customerUpdates, (code) => {
     updated -= 1;
-    errors.push({ code: '—', message: 'كود العميل مسجّل مسبقاً لعميل آخر' });
+    errors.push({ code, message: 'كود العميل مسجّل مسبقاً لعميل آخر' });
   });
 
   const refreshed = await db.select({ id: customers.id, clientCode: customers.clientCode }).from(customers).all();
@@ -266,7 +324,7 @@ export async function importCustomers(
   const merchantKey = (customerId: number, name: string) => `${customerId}:${name.trim().replace(/\s+/g, ' ').toLowerCase()}`;
   const merchantsByKey = new Map(existingMerchants.map((row) => [merchantKey(row.customerId, row.name), row]));
   const merchantInserts: Array<typeof subMerchants.$inferInsert> = [];
-  const merchantUpdates: Array<Promise<unknown>> = [];
+  const merchantUpdates: CodedUpdateStatement[] = [];
 
   for (const row of merchantRows) {
     const clientCode = row.clientCode.trim().toUpperCase();
@@ -293,18 +351,26 @@ export async function importCustomers(
     if (merchantFields.has('location') && filled(row.location)) patch.location = row.location.trim();
     if (merchantFields.has('phone') && filled(row.phone)) patch.phone = row.phone.trim();
     if (Object.keys(patch).length > 0) {
-      merchantUpdates.push(db.update(subMerchants).set(patch).where(eq(subMerchants.id, current.id)));
+      merchantUpdates.push({
+        code: name,
+        statement: db.update(subMerchants).set(patch).where(eq(subMerchants.id, current.id)).toSQL(),
+      });
       updated += 1;
     }
   }
 
-  await insertInChunks(merchantInserts, (chunk) => db.insert(subMerchants).values(chunk), (row) => {
-    created -= 1;
-    errors.push({ code: row.name, message: 'تعذر حفظ التاجر لتعارضه مع سجل موجود' });
-  });
-  await runStatements(merchantUpdates, () => {
+  await runBatchedInserts(
+    db,
+    merchantInserts,
+    (chunk) => db.insert(subMerchants).values(chunk).toSQL(),
+    (row) => {
+      created -= 1;
+      errors.push({ code: row.name, message: 'تعذر حفظ التاجر لتعارضه مع سجل موجود' });
+    },
+  );
+  await runBatchedUpdates(db, merchantUpdates, (code) => {
     updated -= 1;
-    errors.push({ code: '—', message: 'تعذر تحديث التاجر لتعارضه مع سجل موجود' });
+    errors.push({ code, message: 'تعذر تحديث التاجر لتعارضه مع سجل موجود' });
   });
   return { created, updated, errors };
 }

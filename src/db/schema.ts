@@ -175,6 +175,8 @@ export const dailySheets = sqliteTable(
     index('daily_sheets_status_idx').on(table.status),
     index('daily_sheets_status_date_idx').on(table.status, table.sheetDate),
     index('daily_sheets_created_by_idx').on(table.createdBy),
+    index('idx_daily_sheets_updated_at').on(table.updatedAt),
+    index('idx_daily_sheets_date_id').on(table.sheetDate, table.id),
   ]
 );
 
@@ -226,6 +228,7 @@ export const clientOrders = sqliteTable(
     index('client_orders_customer_id_idx').on(table.customerId),
     index('client_orders_sub_merchant_id_idx').on(table.subMerchantId),
     index('idx_client_orders_fulfillment_sheet').on(table.fulfillmentStatus, table.dailySheetId),
+    index('idx_client_orders_sheet_status_id').on(table.dailySheetId, table.fulfillmentStatus, table.id),
   ]
 );
 
@@ -254,6 +257,7 @@ export const orderItems = sqliteTable(
   (table) => [
     index('order_items_client_order_id_idx').on(table.clientOrderId),
     index('order_items_product_id_idx').on(table.productId),
+    index('idx_order_items_order_product_id').on(table.clientOrderId, table.productId, table.id),
   ]
 );
 
@@ -400,6 +404,7 @@ export const auditLogs = sqliteTable(
     index('idx_audit_logs_created_at').on(table.createdAt),
     index('idx_audit_logs_module_created').on(table.module, table.createdAt),
     index('idx_audit_logs_actor_created').on(table.actorUserId, table.createdAt),
+    index('idx_audit_logs_created_id').on(table.createdAt, table.id),
   ],
 );
 

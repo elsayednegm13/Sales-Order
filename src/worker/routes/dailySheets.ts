@@ -6,7 +6,7 @@ import type { DailySheetListItemDTO } from '@/shared/types';
 import type { AppContextEnv } from '@/worker/types';
 import { requireAuth, requirePermission } from '@/worker/middleware/auth';
 import { createDailySheetSchema, isUniqueConstraintError, readJson, updateDailySheetSchema } from '@/worker/schemas';
-import { loadSheetDetail, nextSheetNumber, readLiveNextSheetNumber } from '@/worker/services/dailySheets';
+import { distinctUpdatedAt, loadSheetDetail, nextSheetNumber, readLiveNextSheetNumber } from '@/worker/services/dailySheets';
 import { bumpCacheVersions, CACHE_NAMESPACES, dashboardCacheEtag, ifNoneMatchSatisfied, readCacheVersion } from '@/worker/cache';
 import { recordAuditLog } from '@/worker/services/auditLog';
 import { clientIp } from '@/worker/utils/loginRateLimit';
@@ -213,6 +213,8 @@ dailySheetsRoutes.put('/:id', async (c) => {
   }
 
   try {
+    const expectedUpdatedAt = parsed.data.expectedUpdatedAt;
+    const nextUpdatedAt = distinctUpdatedAt(expectedUpdatedAt ?? existing.updatedAt);
     const updated = await db
       .update(dailySheets)
       .set({
@@ -220,11 +222,24 @@ dailySheetsRoutes.put('/:id', async (c) => {
         sheetDate: parsed.data.sheetDate ?? existing.sheetDate,
         status: parsed.data.status ?? existing.status,
         notes: parsed.data.notes === undefined ? existing.notes : parsed.data.notes,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nextUpdatedAt,
       })
-      .where(eq(dailySheets.id, id))
+      .where(
+        expectedUpdatedAt
+          ? and(eq(dailySheets.id, id), eq(dailySheets.updatedAt, expectedUpdatedAt))
+          : eq(dailySheets.id, id),
+      )
       .returning()
       .get();
+    if (!updated) {
+      return c.json(
+        {
+          error: 'تم تعديل بيانات هذا الأوردر من مستخدم آخر؛ يرجى تحديث البيانات والمحاولة مرة أخرى',
+          code: 'CONFLICT',
+        },
+        409,
+      );
+    }
     const orderCount = await db
       .select({ total: count() })
       .from(clientOrders)

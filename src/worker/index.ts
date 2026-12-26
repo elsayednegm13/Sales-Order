@@ -15,6 +15,7 @@ import { dailySheetsRoutes } from '@/worker/routes/dailySheets';
 import { dailyOrdersRoutes } from '@/worker/routes/dailyOrders';
 import { reportsRoutes } from '@/worker/routes/reports';
 import { auditLogRoutes } from '@/worker/routes/auditLogs';
+import { searchRoutes } from '@/worker/routes/search';
 
 const app = new Hono<AppContextEnv>();
 
@@ -103,6 +104,7 @@ app.route('/api/daily-sheets', dailySheetsRoutes);
 app.route('/api/daily-orders', dailyOrdersRoutes);
 app.route('/api/reports', reportsRoutes);
 app.route('/api/audit-logs', auditLogRoutes);
+app.route('/api/search', searchRoutes);
 
 app.get('/api/health', (c) => {
   return c.json({ status: 'ok', timestamp: new Date().toISOString() });

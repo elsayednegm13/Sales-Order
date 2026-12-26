@@ -12,6 +12,7 @@ import type {
   FulfillmentCustomerSummaryDTO,
   FulfillmentItemDTO,
   FulfillmentProductSplitDTO,
+  FulfillmentStatus,
   ItemType,
   OrderMode,
   ReportChannelDTO,
@@ -426,10 +427,28 @@ const fulfillmentQuerySchema = z.object({
   customerId: z.coerce.number().int().positive().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  includeSummary: z.enum(['true', 'false']).optional().default('true'),
 });
 
 function emptyBucket() {
   return { orders: 0, customers: 0, cartons: 0, pieces: 0, weightKg: 0 };
+}
+
+interface RankedFulfillmentOrderRow {
+  id: number;
+  sheetNumber: string;
+  orderSequence: number;
+  sheetDate: string;
+  customerName: string;
+  customerCode: string;
+  recipientName: string | null;
+  subMerchantName: string | null;
+  totalCartons: number;
+  totalPieces: number;
+  totalWeightKg: number;
+  fulfillmentStatus: FulfillmentStatus;
+  dispatchedAt: string | null;
+  cancelledAt: string | null;
 }
 
 reportsRoutes.get('/fulfillment', requirePermission('reports', 'view'), async (c) => {
@@ -440,6 +459,7 @@ reportsRoutes.get('/fulfillment', requirePermission('reports', 'view'), async (c
     customerId: c.req.query('customerId') || undefined,
     page: c.req.query('page') || undefined,
     pageSize: c.req.query('pageSize') || undefined,
+    includeSummary: c.req.query('includeSummary') || undefined,
   });
   if (!parsed.success) return c.json({ error: 'معاملات تقرير الخروج غير صالحة' }, 400);
   const today = cairoToday();
@@ -448,6 +468,7 @@ reportsRoutes.get('/fulfillment', requirePermission('reports', 'view'), async (c
   if (dateFrom > dateTo) return c.json({ error: 'تاريخ البداية بعد تاريخ النهاية' }, 400);
 
   const filters = parsed.data;
+  const withSummary = filters.includeSummary !== 'false';
   const db = c.get('db');
   const report = await readVersionedCache(
     db,
@@ -462,94 +483,117 @@ reportsRoutes.get('/fulfillment', requirePermission('reports', 'view'), async (c
       const listWhere = and(...listConditions);
       const offset = (filters.page - 1) * filters.pageSize;
 
+      const outerConditions: SQL[] = [];
+      if (filters.customerId) outerConditions.push(sql`ro.customer_id = ${filters.customerId}`);
+      if (filters.status !== 'all') outerConditions.push(sql`ro.fulfillment_status = ${filters.status}`);
+      const outerWhere = outerConditions.length > 0 ? sql`WHERE ${sql.join(outerConditions, sql` AND `)}` : sql``;
+
       const activeSummary = and(...summaryConditions, ne(clientOrders.fulfillmentStatus, 'cancelled'));
       const [grouped, totalRow, rows, customerStatusRows, customerProductRows] = await Promise.all([
-        db
-          .select({
-            status: clientOrders.fulfillmentStatus,
-            orders: sql<number>`COUNT(*)`,
-            customers: sql<number>`COUNT(DISTINCT ${clientOrders.customerId})`,
-            cartons: sql<number>`COALESCE(SUM(${clientOrders.totalCartons}), 0)`,
-            pieces: sql<number>`COALESCE(SUM(${clientOrders.totalPieces}), 0)`,
-            weightKg: sql<number>`COALESCE(SUM(${clientOrders.totalWeightKg}), 0)`,
-          })
-          .from(clientOrders)
-          .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
-          .where(summaryWhere)
-          .groupBy(clientOrders.fulfillmentStatus)
-          .all(),
+        withSummary
+          ? db
+              .select({
+                status: clientOrders.fulfillmentStatus,
+                orders: sql<number>`COUNT(*)`,
+                customers: sql<number>`COUNT(DISTINCT ${clientOrders.customerId})`,
+                cartons: sql<number>`COALESCE(SUM(${clientOrders.totalCartons}), 0)`,
+                pieces: sql<number>`COALESCE(SUM(${clientOrders.totalPieces}), 0)`,
+                weightKg: sql<number>`COALESCE(SUM(${clientOrders.totalWeightKg}), 0)`,
+              })
+              .from(clientOrders)
+              .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
+              .where(summaryWhere)
+              .groupBy(clientOrders.fulfillmentStatus)
+              .all()
+          : Promise.resolve([]),
         db
           .select({ total: count() })
           .from(clientOrders)
           .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
           .where(listWhere)
           .get(),
-        db
-          .select({
-            id: clientOrders.id,
-            sheetNumber: dailySheets.sheetNumber,
-            orderSequence: sql<number>`(
-              SELECT COUNT(*)
-              FROM client_orders AS seq_orders
-              WHERE seq_orders.daily_sheet_id = ${clientOrders.dailySheetId}
-                AND seq_orders.id <= ${clientOrders.id}
-            )`,
-            sheetDate: dailySheets.sheetDate,
-            customerName: customers.name,
-            customerCode: customers.clientCode,
-            recipientName: clientOrders.recipientName,
-            subMerchantName: subMerchants.name,
-            totalCartons: clientOrders.totalCartons,
-            totalPieces: clientOrders.totalPieces,
-            totalWeightKg: clientOrders.totalWeightKg,
-            fulfillmentStatus: clientOrders.fulfillmentStatus,
-            dispatchedAt: clientOrders.dispatchedAt,
-            cancelledAt: clientOrders.cancelledAt,
-          })
-          .from(clientOrders)
-          .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
-          .innerJoin(customers, eq(clientOrders.customerId, customers.id))
-          .leftJoin(subMerchants, eq(clientOrders.subMerchantId, subMerchants.id))
-          .where(listWhere)
-          .orderBy(asc(dailySheets.sheetDate), asc(dailySheets.id), asc(clientOrders.id))
-          .limit(filters.pageSize)
-          .offset(offset)
-          .all(),
-        db
-          .select({
-            customerId: customers.id,
-            clientCode: customers.clientCode,
-            customerName: customers.name,
-            status: clientOrders.fulfillmentStatus,
-            orders: sql<number>`COUNT(DISTINCT ${clientOrders.id})`,
-            cartons: sql<number>`COALESCE(SUM(${clientOrders.totalCartons}), 0)`,
-            pieces: sql<number>`COALESCE(SUM(${clientOrders.totalPieces}), 0)`,
-            weightKg: sql<number>`COALESCE(SUM(${clientOrders.totalWeightKg}), 0)`,
-          })
-          .from(clientOrders)
-          .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
-          .innerJoin(customers, eq(clientOrders.customerId, customers.id))
-          .where(activeSummary)
-          .groupBy(customers.id, customers.clientCode, customers.name, clientOrders.fulfillmentStatus)
-          .all(),
-        db
-          .select({
-            customerId: clientOrders.customerId,
-            status: clientOrders.fulfillmentStatus,
-            productId: products.id,
-            productCode: products.code,
-            productName: products.name,
-            cartons: sql<number>`COALESCE(SUM(${orderItems.cartonsQty}), 0)`,
-            pieces: sql<number>`COALESCE(SUM(${orderItems.totalPieces}), 0)`,
-            weightKg: sql<number>`COALESCE(SUM(${orderItems.weightKg}), 0)`,
-          })
-          .from(orderItems)
-          .innerJoin(clientOrders, eq(orderItems.clientOrderId, clientOrders.id))
-          .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
-          .innerJoin(products, eq(orderItems.productId, products.id))
-          .where(activeSummary)
-          .groupBy(clientOrders.customerId, clientOrders.fulfillmentStatus, products.id, products.code, products.name)
-          .all(),
+        db.all<RankedFulfillmentOrderRow>(sql`
+          WITH ranked_orders AS (
+            SELECT
+              co.id,
+              co.daily_sheet_id,
+              co.customer_id,
+              co.sub_merchant_id,
+              co.recipient_name,
+              co.total_cartons,
+              co.total_pieces,
+              co.total_weight_kg,
+              co.fulfillment_status,
+              co.dispatched_at,
+              co.cancelled_at,
+              ds.sheet_number,
+              ds.sheet_date,
+              ROW_NUMBER() OVER (PARTITION BY co.daily_sheet_id ORDER BY co.id ASC) AS order_sequence
+            FROM client_orders co
+            INNER JOIN daily_sheets ds ON ds.id = co.daily_sheet_id
+            WHERE ds.sheet_date >= ${dateFrom} AND ds.sheet_date <= ${dateTo}
+          )
+          SELECT
+            ro.id AS id,
+            ro.sheet_number AS sheetNumber,
+            ro.order_sequence AS orderSequence,
+            ro.sheet_date AS sheetDate,
+            c.name AS customerName,
+            c.client_code AS customerCode,
+            ro.recipient_name AS recipientName,
+            sm.name AS subMerchantName,
+            ro.total_cartons AS totalCartons,
+            ro.total_pieces AS totalPieces,
+            ro.total_weight_kg AS totalWeightKg,
+            ro.fulfillment_status AS fulfillmentStatus,
+            ro.dispatched_at AS dispatchedAt,
+            ro.cancelled_at AS cancelledAt
+          FROM ranked_orders ro
+          INNER JOIN customers c ON c.id = ro.customer_id
+          LEFT JOIN sub_merchants sm ON sm.id = ro.sub_merchant_id
+          ${outerWhere}
+          ORDER BY ro.sheet_date ASC, ro.daily_sheet_id ASC, ro.id ASC
+          LIMIT ${filters.pageSize} OFFSET ${offset}
+        `),
+        withSummary
+          ? db
+              .select({
+                customerId: customers.id,
+                clientCode: customers.clientCode,
+                customerName: customers.name,
+                status: clientOrders.fulfillmentStatus,
+                orders: sql<number>`COUNT(DISTINCT ${clientOrders.id})`,
+                cartons: sql<number>`COALESCE(SUM(${clientOrders.totalCartons}), 0)`,
+                pieces: sql<number>`COALESCE(SUM(${clientOrders.totalPieces}), 0)`,
+                weightKg: sql<number>`COALESCE(SUM(${clientOrders.totalWeightKg}), 0)`,
+              })
+              .from(clientOrders)
+              .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
+              .innerJoin(customers, eq(clientOrders.customerId, customers.id))
+              .where(activeSummary)
+              .groupBy(customers.id, customers.clientCode, customers.name, clientOrders.fulfillmentStatus)
+              .all()
+          : Promise.resolve([]),
+        withSummary
+          ? db
+              .select({
+                customerId: clientOrders.customerId,
+                status: clientOrders.fulfillmentStatus,
+                productId: products.id,
+                productCode: products.code,
+                productName: products.name,
+                cartons: sql<number>`COALESCE(SUM(${orderItems.cartonsQty}), 0)`,
+                pieces: sql<number>`COALESCE(SUM(${orderItems.totalPieces}), 0)`,
+                weightKg: sql<number>`COALESCE(SUM(${orderItems.weightKg}), 0)`,
+              })
+              .from(orderItems)
+              .innerJoin(clientOrders, eq(orderItems.clientOrderId, clientOrders.id))
+              .innerJoin(dailySheets, eq(clientOrders.dailySheetId, dailySheets.id))
+              .innerJoin(products, eq(orderItems.productId, products.id))
+              .where(activeSummary)
+              .groupBy(clientOrders.customerId, clientOrders.fulfillmentStatus, products.id, products.code, products.name)
+              .all()
+          : Promise.resolve([]),
       ]);
 
       const itemRows = await chunkedInArrayQuery(rows.map((row) => row.id), 75, (chunk) =>

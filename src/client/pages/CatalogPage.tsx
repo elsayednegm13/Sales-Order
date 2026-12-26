@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Edit3,
   FileSpreadsheet,
@@ -66,9 +67,11 @@ export function CatalogPage() {
   const canPrint = Boolean(user?.role === 'admin' || user?.permissions.reports.exportPdf);
   const { isExporting, runExport } = useExcelExport();
 
+  const [searchParams] = useSearchParams();
+  const initialQuery = searchParams.get('search') ?? '';
   const [products, setProducts] = useState<ProductDTO[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialQuery);
   const [page, setPage] = useState(1);
   const [category, setCategory] = useState<'' | ProductCategory>('');
   const [grade, setGrade] = useState<'' | ProductGrade>('');
@@ -100,6 +103,11 @@ export function CatalogPage() {
   useEffect(() => {
     void loadProducts();
   }, [loadProducts]);
+
+  useEffect(() => {
+    const param = searchParams.get('search');
+    if (param !== null) setSearch(param);
+  }, [searchParams]);
 
   useEffect(() => {
     setPage(1);

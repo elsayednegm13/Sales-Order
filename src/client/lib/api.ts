@@ -9,6 +9,7 @@ import type {
   CustomerDTO,
   FulfillmentReportDTO,
   FulfillmentStatus,
+  GlobalSearchResponseDTO,
   DailySheetDetailDTO,
   DailySheetListItemDTO,
   DashboardStatsDTO,
@@ -485,6 +486,7 @@ export const api = {
       customerId?: string;
       page?: number;
       pageSize?: number;
+      includeSummary?: boolean;
     }): Promise<{ report: FulfillmentReportDTO }> {
       return cachedQuery(`reports:fulfillment:${JSON.stringify(params)}`, () =>
         requestJson(withQuery('/api/reports/fulfillment', {
@@ -494,6 +496,7 @@ export const api = {
           customerId: params.customerId,
           page: params.page ? String(params.page) : undefined,
           pageSize: params.pageSize ? String(params.pageSize) : undefined,
+          includeSummary: params.includeSummary === false ? 'false' : undefined,
         })),
       );
     },
@@ -580,8 +583,8 @@ export const api = {
       return result;
     },
 
-    async update(orderId: number, data: UpdateClientOrderDTO): Promise<{ orderId: number; dailySheetId: number }> {
-      const result = await requestJson<{ orderId: number; dailySheetId: number }>(`/api/daily-orders/${orderId}`, { method: 'PUT', body: JSON.stringify(data) });
+    async update(orderId: number, data: UpdateClientOrderDTO): Promise<{ orderId: number; dailySheetId: number; updatedAt?: string }> {
+      const result = await requestJson<{ orderId: number; dailySheetId: number; updatedAt?: string }>(`/api/daily-orders/${orderId}`, { method: 'PUT', body: JSON.stringify(data) });
       invalidateQueries(['sheet', 'sheets', 'dashboard', 'reports']);
       return result;
     },
@@ -613,6 +616,12 @@ export const api = {
       }
       const suffix = query.size > 0 ? `?${query.toString()}` : '';
       return requestJson<AuditLogResponse>(`/api/audit-logs${suffix}`);
+    },
+  },
+
+  search: {
+    async query(q: string, signal?: AbortSignal): Promise<GlobalSearchResponseDTO> {
+      return requestJson<GlobalSearchResponseDTO>(withQuery('/api/search', { q }), { signal });
     },
   },
 };

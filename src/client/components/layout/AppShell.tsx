@@ -9,6 +9,7 @@ import {
   Menu,
   Package,
   ScrollText,
+  Search,
   Settings,
   ShieldCheck,
   Store,
@@ -20,6 +21,7 @@ import { useBranding } from '@/client/contexts/BrandingContext';
 import { ROLE_LABELS_AR } from '@/shared/permissions';
 import { BrandMark } from '@/client/components/ui/BrandMark';
 import { ThemeToggleButton } from '@/client/components/ui/ThemeToggleButton';
+import { GlobalSearchModal } from '@/client/components/search/GlobalSearchModal';
 
 interface NavItem {
   to: string;
@@ -93,10 +95,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { nextSheetNumber, isLoading: authLoading } = useAuth();
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
     setDrawerOpen(false);
+    setSearchOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!user) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'KeyK') {
+        if (!searchOpen && document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [searchOpen, user]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -231,12 +248,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200/90 bg-white/90 px-4 backdrop-blur-md sm:px-6 lg:px-8 dark:border-slate-800/80 dark:bg-[#090d16]/90">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-slate-200/90 bg-white/90 px-4 backdrop-blur-md sm:gap-4 sm:px-6 lg:px-8 dark:border-slate-800/80 dark:bg-[#090d16]/90">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 lg:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 lg:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
               aria-label="فتح القائمة الجانبية"
             >
               <Menu className="h-5 w-5" />
@@ -246,7 +263,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </h1>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+            {user && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="بحث سريع"
+                title="بحث سريع (Ctrl+K)"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 md:w-auto md:gap-2 md:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+              >
+                <Search className="h-4 w-4 shrink-0" />
+                <span className="hidden text-xs font-medium md:inline">بحث سريع...</span>
+                <kbd dir="ltr" className="hidden lg:inline-flex items-center rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400">
+                  Ctrl+K
+                </kbd>
+              </button>
+            )}
             {!authLoading && nextSheetNumber && (
               <div
                 title={`الأوردر القادم: ${nextSheetNumber}`}
@@ -267,6 +299,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {children}
         </main>
+        <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
       </div>
     </div>
   );

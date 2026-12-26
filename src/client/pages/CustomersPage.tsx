@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Edit3,
   FileSpreadsheet,
@@ -51,9 +52,11 @@ export function CustomersPage() {
   const canPrint = Boolean(user?.role === 'admin' || user?.permissions.reports.exportPdf);
   const { isExporting, runExport } = useExcelExport();
 
+  const [searchParams] = useSearchParams();
+  const initialQuery = searchParams.get('search') ?? '';
   const [customers, setCustomers] = useState<CustomerDTO[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialQuery);
   const [expandAll, setExpandAll] = useState(false);
   const [expandedOverride, setExpandedOverride] = useState<Record<number, boolean>>({});
   const [page, setPage] = useState(1);
@@ -93,11 +96,16 @@ export function CustomersPage() {
     void loadCustomers();
   }, [loadCustomers]);
 
+  useEffect(() => {
+    const param = searchParams.get('search');
+    if (param !== null) setSearch(param);
+  }, [searchParams]);
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return customers;
     return customers.filter((customer) => {
-      const own = [customer.name, customer.defaultPhone, customer.defaultLocation]
+      const own = [customer.clientCode, customer.name, customer.defaultPhone, customer.defaultLocation]
         .filter(Boolean)
         .some((value) => value!.toLowerCase().includes(query));
       const nested = (customer.subMerchants ?? []).some((merchant) =>
@@ -315,7 +323,7 @@ export function CustomersPage() {
           <span className="tabular-nums px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200">العملاء النشطين: {customers.filter((customer) => customer.defaultPhone).length.toLocaleString('en-US')}</span>
         </div>
       </section>
-      <div className="no-print sticky top-16 z-20 -mx-4 flex flex-col justify-between gap-2 border-y border-slate-200 bg-slate-50/95 px-4 py-2.5 backdrop-blur-md sm:-mx-6 sm:px-6 lg:-mx-8 lg:flex-row lg:items-center lg:px-8 dark:border-slate-800 dark:bg-slate-950/95">
+      <div className="no-print z-20 -mx-4 flex flex-col justify-between gap-2 border-y border-slate-200 bg-slate-50/95 px-4 py-2.5 backdrop-blur-md sm:-mx-6 sm:px-6 lg:sticky lg:top-16 lg:-mx-8 lg:flex-row lg:items-center lg:px-8 dark:border-slate-800 dark:bg-slate-950/95">
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
         <div className="relative w-full min-w-[280px] shrink-0 sm:w-80">
           <Search className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-slate-400" />

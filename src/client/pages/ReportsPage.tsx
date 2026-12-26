@@ -277,6 +277,7 @@ export function ReportsPage() {
         customerId: customerId || undefined,
         page,
         pageSize: 100,
+        includeSummary: page === 1,
       });
       if (page === 1) first = res.report;
       orders.push(...res.report.orders);

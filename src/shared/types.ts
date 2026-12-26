@@ -276,6 +276,7 @@ export interface ClientOrderDetailDTO {
   dispatchedAt: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  updatedAt: string;
   items: OrderItemDetailDTO[];
 }
 
@@ -294,6 +295,7 @@ export interface UpdateDailySheetDTO {
   sheetDate?: string;
   status?: DailySheetStatus;
   notes?: string | null;
+  expectedUpdatedAt?: string;
 }
 
 export interface OrderItemInputDTO {
@@ -318,6 +320,57 @@ export interface CreateClientOrderDTO {
   warehouseRef?: string | null;
   notes?: string | null;
   items: OrderItemInputDTO[];
+  expectedUpdatedAt?: string;
+}
+
+export interface GlobalSearchOrderDTO {
+  id: number;
+  dailySheetId: number;
+  sheetNumber: string;
+  sheetDate: string;
+  customerName: string;
+  customerCode: string;
+  deliveryType: DeliveryType;
+  recipientLabel: string;
+  deliveryPhone: string;
+  deliveryLocation: string;
+  warehouseRef: string | null;
+  fulfillmentStatus: FulfillmentStatus;
+}
+
+export interface GlobalSearchCustomerDTO {
+  id: number;
+  clientCode: string;
+  name: string;
+  defaultPhone: string | null;
+  defaultLocation: string | null;
+}
+
+export interface GlobalSearchSubMerchantDTO {
+  id: number;
+  customerId: number;
+  customerCode: string;
+  customerName: string;
+  name: string;
+  phone: string | null;
+  location: string | null;
+}
+
+export interface GlobalSearchProductDTO {
+  id: number;
+  code: string;
+  name: string;
+  itemType: ItemType;
+  packingCapacity: number;
+  isActive: boolean;
+}
+
+export interface GlobalSearchResponseDTO {
+  query: string;
+  orders: GlobalSearchOrderDTO[];
+  customers: GlobalSearchCustomerDTO[];
+  subMerchants: GlobalSearchSubMerchantDTO[];
+  products: GlobalSearchProductDTO[];
 }
 
 export type ReportPeriod = 'daily' | 'monthly' | 'yearly' | 'custom';
@@ -510,4 +563,55 @@ export interface UpdateClientOrderDTO {
   warehouseRef?: string | null;
   notes?: string | null;
   items: OrderItemInputDTO[];
+  expectedUpdatedAt?: string;
+}
+
+export interface GlobalSearchOrderDTO {
+  id: number;
+  dailySheetId: number;
+  sheetNumber: string;
+  sheetDate: string;
+  customerName: string;
+  customerCode: string;
+  deliveryType: DeliveryType;
+  recipientLabel: string;
+  deliveryPhone: string;
+  deliveryLocation: string;
+  warehouseRef: string | null;
+  fulfillmentStatus: FulfillmentStatus;
+}
+
+export interface GlobalSearchCustomerDTO {
+  id: number;
+  clientCode: string;
+  name: string;
+  defaultPhone: string | null;
+  defaultLocation: string | null;
+}
+
+export interface GlobalSearchSubMerchantDTO {
+  id: number;
+  customerId: number;
+  customerCode: string;
+  customerName: string;
+  name: string;
+  phone: string | null;
+  location: string | null;
+}
+
+export interface GlobalSearchProductDTO {
+  id: number;
+  code: string;
+  name: string;
+  itemType: ItemType;
+  packingCapacity: number;
+  isActive: boolean;
+}
+
+export interface GlobalSearchResponseDTO {
+  query: string;
+  orders: GlobalSearchOrderDTO[];
+  customers: GlobalSearchCustomerDTO[];
+  subMerchants: GlobalSearchSubMerchantDTO[];
+  products: GlobalSearchProductDTO[];
 }

@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import {
   clientOrders,
   customers,
@@ -52,6 +52,13 @@ export async function nextSheetNumber(db: AppDatabase): Promise<string> {
 /** Bypasses the next-sheet cache so a collided auto-allocation can read the latest number. */
 export async function readLiveNextSheetNumber(db: AppDatabase): Promise<string> {
   return computeStoredNextSheetNumber(db);
+}
+
+export function distinctUpdatedAt(previous?: string | null): string {
+  const nowMs = Date.now();
+  const candidate = new Date(nowMs).toISOString();
+  if (!previous || candidate !== previous) return candidate;
+  return new Date(nowMs + 1).toISOString();
 }
 
 export function syncSheetTotals(db: AppDatabase, sheetId: number) {
@@ -167,12 +174,32 @@ const orderItemValueSql = `
   json_extract(j.value, '$.notes')
 `;
 
+const insertOrderIfOpenSql = `
+INSERT INTO client_orders (
+  daily_sheet_id, customer_id, delivery_type, sub_merchant_id,
+  recipient_name, delivery_phone, delivery_location, trucks_count,
+  representative_name, warehouse_ref, notes,
+  total_cartons, total_pieces, total_weight_kg, updated_at
+)
+SELECT
+  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+FROM daily_sheets
+WHERE id = ? AND status = 'open'
+RETURNING id
+`;
+
 /**
  * The parent id is materialized once. Repeating last_insert_rowid() inside a
  * multi-row VALUES list changes after the first item and fails the foreign key.
+ * Gating by changes() > 0 and sheet status = 'open' ensures zero orphan items
+ * if the sheet closed mid-flight.
  */
 const insertNewOrderItemsSql = `
-WITH parent AS MATERIALIZED (SELECT last_insert_rowid() AS id)
+WITH parent AS MATERIALIZED (
+  SELECT last_insert_rowid() AS id
+  WHERE changes() > 0
+    AND EXISTS (SELECT 1 FROM daily_sheets WHERE id = ? AND status = 'open')
+)
 INSERT INTO order_items (
   client_order_id, product_id, order_mode, cartons_qty,
   packing_capacity_snapshot, total_pieces, weight_kg, notes
@@ -184,7 +211,7 @@ FROM parent
 JOIN json_each(?) AS j
 `;
 
-const insertExistingOrderItemsSql = `
+const insertExistingOrderItemsIfUpdatedSql = `
 INSERT INTO order_items (
   client_order_id, product_id, order_mode, cartons_qty,
   packing_capacity_snapshot, total_pieces, weight_kg, notes
@@ -193,6 +220,22 @@ SELECT
   ?,
   ${orderItemValueSql}
 FROM json_each(?) AS j
+WHERE EXISTS (SELECT 1 FROM client_orders WHERE id = ? AND updated_at = ?)
+`;
+
+const deleteOrderIfOpenSql = `
+DELETE FROM client_orders
+WHERE id = ?
+  AND daily_sheet_id = ?
+  AND fulfillment_status != 'cancelled'
+  AND EXISTS (SELECT 1 FROM daily_sheets WHERE id = ? AND status = 'open')
+RETURNING id
+`;
+
+const cleanupDeletedOrderItemsSql = `
+DELETE FROM order_items
+WHERE client_order_id = ?
+  AND NOT EXISTS (SELECT 1 FROM client_orders WHERE id = ?)
 `;
 
 type BoundStatement = { sql: string; params: unknown[] };
@@ -223,34 +266,58 @@ export async function insertOrderAtomic(
     notes: string | null;
     items: ParsedOrderItem[];
   }
-): Promise<{ ok: true; orderId: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; orderId: number } | { ok: false; status: 400 | 404; code?: string; error: string }> {
   const built = await buildOrderItemRows(db, input.items);
-  if (!built.ok) return built;
+  if (!built.ok) return { ok: false, status: 400, error: built.error };
   const totals = itemTotals(built.rows);
+  const now = new Date().toISOString();
   const [inserted] = await executeBatch(db, [
+    {
+      sql: insertOrderIfOpenSql,
+      params: [
+        input.sheetId,
+        input.customerId,
+        input.deliveryType,
+        input.subMerchantId,
+        input.recipientName,
+        input.deliveryPhone,
+        input.deliveryLocation,
+        input.trucksCount,
+        input.representativeName,
+        input.warehouseRef,
+        input.notes,
+        totals.totalCartons,
+        totals.totalPieces,
+        totals.totalWeightKg,
+        now,
+        input.sheetId,
+      ],
+    },
+    { sql: insertNewOrderItemsSql, params: [input.sheetId, orderItemsJson(built.rows)] },
     db
-      .insert(clientOrders)
-      .values({
-        dailySheetId: input.sheetId,
-        customerId: input.customerId,
-        deliveryType: input.deliveryType,
-        subMerchantId: input.subMerchantId,
-        recipientName: input.recipientName,
-        deliveryPhone: input.deliveryPhone,
-        deliveryLocation: input.deliveryLocation,
-        trucksCount: input.trucksCount,
-        representativeName: input.representativeName,
-        warehouseRef: input.warehouseRef,
-        notes: input.notes,
-        ...totals,
+      .update(dailySheets)
+      .set({
+        totalCartons: sql`(SELECT COALESCE(SUM(${clientOrders.totalCartons}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${input.sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        totalPieces: sql`(SELECT COALESCE(SUM(${clientOrders.totalPieces}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${input.sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        totalWeightKg: sql`(SELECT COALESCE(SUM(${clientOrders.totalWeightKg}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${input.sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        updatedAt: now,
       })
-      .returning({ id: clientOrders.id })
+      .where(and(eq(dailySheets.id, input.sheetId), eq(dailySheets.status, 'open')))
       .toSQL(),
-    { sql: insertNewOrderItemsSql, params: [orderItemsJson(built.rows)] },
-    syncSheetTotals(db, input.sheetId).toSQL(),
   ]);
   const orderId = Number((inserted.results[0] as { id?: number } | undefined)?.id);
-  if (!Number.isInteger(orderId) || orderId <= 0) return { ok: false, error: 'تعذر حفظ الطلب' };
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    const latestSheet = await db
+      .select({ status: dailySheets.status })
+      .from(dailySheets)
+      .where(eq(dailySheets.id, input.sheetId))
+      .get();
+    if (!latestSheet) return { ok: false, status: 404, error: 'أوردر اليوم غير موجود' };
+    if (latestSheet.status !== 'open') {
+      return { ok: false, status: 400, code: 'SHEET_NOT_OPEN', error: 'لا يمكن إضافة طلبات إلا بعد إعادة فتح الأوردر' };
+    }
+    return { ok: false, status: 400, error: 'تعذر حفظ الطلب' };
+  }
   return { ok: true, orderId };
 }
 
@@ -270,11 +337,25 @@ export async function updateOrderAtomic(
     warehouseRef: string | null;
     notes: string | null;
     items: ParsedOrderItem[];
+    expectedUpdatedAt?: string;
+    previousUpdatedAt?: string;
   }
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; updatedAt: string } | { ok: false; status: 400 | 404 | 409; code?: string; error: string }> {
   const built = await buildOrderItemRows(db, input.items);
-  if (!built.ok) return built;
+  if (!built.ok) return { ok: false, status: 400, error: built.error };
   const totals = itemTotals(built.rows);
+  const nextUpdatedAt = distinctUpdatedAt(input.expectedUpdatedAt ?? input.previousUpdatedAt);
+  const updateConditions = [
+    eq(clientOrders.id, orderId),
+    eq(clientOrders.dailySheetId, sheetId),
+    ne(clientOrders.fulfillmentStatus, 'cancelled'),
+    sql`EXISTS (SELECT 1 FROM daily_sheets WHERE id = ${sheetId} AND status = 'open')`,
+  ];
+  if (input.expectedUpdatedAt) {
+    updateConditions.push(eq(clientOrders.updatedAt, input.expectedUpdatedAt));
+  }
+  const orderUpdatedGuard = sql`EXISTS (SELECT 1 FROM client_orders WHERE id = ${orderId} AND updated_at = ${nextUpdatedAt})`;
+
   const [updated] = await executeBatch(db, [
     db
       .update(clientOrders)
@@ -290,18 +371,66 @@ export async function updateOrderAtomic(
         warehouseRef: input.warehouseRef,
         notes: input.notes,
         ...totals,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nextUpdatedAt,
       })
-      .where(eq(clientOrders.id, orderId))
+      .where(and(...updateConditions))
       .returning({ id: clientOrders.id })
       .toSQL(),
-    db.delete(orderItems).where(eq(orderItems.clientOrderId, orderId)).toSQL(),
-    { sql: insertExistingOrderItemsSql, params: [orderId, orderItemsJson(built.rows)] },
-    syncSheetTotals(db, sheetId).toSQL(),
+    db
+      .delete(orderItems)
+      .where(and(eq(orderItems.clientOrderId, orderId), orderUpdatedGuard))
+      .toSQL(),
+    {
+      sql: insertExistingOrderItemsIfUpdatedSql,
+      params: [orderId, orderItemsJson(built.rows), orderId, nextUpdatedAt],
+    },
+    db
+      .update(dailySheets)
+      .set({
+        totalCartons: sql`(SELECT COALESCE(SUM(${clientOrders.totalCartons}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        totalPieces: sql`(SELECT COALESCE(SUM(${clientOrders.totalPieces}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        totalWeightKg: sql`(SELECT COALESCE(SUM(${clientOrders.totalWeightKg}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        updatedAt: nextUpdatedAt,
+      })
+      .where(and(eq(dailySheets.id, sheetId), orderUpdatedGuard))
+      .toSQL(),
   ]);
   const updatedId = Number((updated.results[0] as { id?: number } | undefined)?.id);
-  if (updatedId !== orderId) return { ok: false, error: 'تعذر تحديث الطلب في مكانه' };
-  return { ok: true };
+  if (updatedId !== orderId) {
+    const [latestOrder, latestSheet] = await Promise.all([
+      db
+        .select({
+          id: clientOrders.id,
+          fulfillmentStatus: clientOrders.fulfillmentStatus,
+          updatedAt: clientOrders.updatedAt,
+        })
+        .from(clientOrders)
+        .where(eq(clientOrders.id, orderId))
+        .get(),
+      db
+        .select({ status: dailySheets.status })
+        .from(dailySheets)
+        .where(eq(dailySheets.id, sheetId))
+        .get(),
+    ]);
+    if (!latestOrder) return { ok: false, status: 404, error: 'طلب العميل غير موجود' };
+    if (!latestSheet || latestSheet.status !== 'open') {
+      return { ok: false, status: 400, code: 'SHEET_NOT_OPEN', error: 'لا يمكن تعديل طلبات إلا بعد إعادة فتح الأوردر' };
+    }
+    if (latestOrder.fulfillmentStatus === 'cancelled') {
+      return { ok: false, status: 400, error: 'لا يمكن تعديل أو استبدال أصناف طلب ملغى؛ يرجى استرجاعه أولاً' };
+    }
+    if (input.expectedUpdatedAt && latestOrder.updatedAt !== input.expectedUpdatedAt) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CONFLICT',
+        error: 'تم تعديل هذا الطلب من مستخدم آخر؛ يرجى تحديث البيانات والمحاولة مرة أخرى',
+      };
+    }
+    return { ok: false, status: 400, error: 'تعذر تحديث الطلب في مكانه' };
+  }
+  return { ok: true, updatedAt: nextUpdatedAt };
 }
 
 function mapOrderDetail(
@@ -336,6 +465,7 @@ function mapOrderDetail(
     dispatchedAt: order.dispatchedAt,
     cancelledAt: order.cancelledAt,
     cancelReason: order.cancelReason,
+    updatedAt: order.updatedAt,
     items,
   };
 }
@@ -485,10 +615,54 @@ export async function updateOrderFulfillment(
   return { ok: true, sheetId: order.dailySheetId };
 }
 
-export async function deleteOrderAtomic(db: AppDatabase, orderId: number, sheetId: number): Promise<void> {
-  await db.batch([
-    db.delete(orderItems).where(eq(orderItems.clientOrderId, orderId)),
-    db.delete(clientOrders).where(eq(clientOrders.id, orderId)),
-    syncSheetTotals(db, sheetId),
+export async function deleteOrderAtomic(
+  db: AppDatabase,
+  orderId: number,
+  sheetId: number,
+): Promise<{ ok: true } | { ok: false; status: 400 | 404; code?: string; error: string }> {
+  const now = new Date().toISOString();
+  const [deleted] = await executeBatch(db, [
+    { sql: deleteOrderIfOpenSql, params: [orderId, sheetId, sheetId] },
+    { sql: cleanupDeletedOrderItemsSql, params: [orderId, orderId] },
+    db
+      .update(dailySheets)
+      .set({
+        totalCartons: sql`(SELECT COALESCE(SUM(${clientOrders.totalCartons}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        totalPieces: sql`(SELECT COALESCE(SUM(${clientOrders.totalPieces}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        totalWeightKg: sql`(SELECT COALESCE(SUM(${clientOrders.totalWeightKg}), 0) FROM ${clientOrders} WHERE ${clientOrders.dailySheetId} = ${sheetId} AND ${clientOrders.fulfillmentStatus} != 'cancelled')`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(dailySheets.id, sheetId),
+          eq(dailySheets.status, 'open'),
+          sql`NOT EXISTS (SELECT 1 FROM client_orders WHERE id = ${orderId})`,
+        ),
+      )
+      .toSQL(),
   ]);
+  const deletedId = Number((deleted.results[0] as { id?: number } | undefined)?.id);
+  if (deletedId !== orderId) {
+    const [latestOrder, latestSheet] = await Promise.all([
+      db
+        .select({ id: clientOrders.id, fulfillmentStatus: clientOrders.fulfillmentStatus })
+        .from(clientOrders)
+        .where(eq(clientOrders.id, orderId))
+        .get(),
+      db
+        .select({ status: dailySheets.status })
+        .from(dailySheets)
+        .where(eq(dailySheets.id, sheetId))
+        .get(),
+    ]);
+    if (!latestOrder) return { ok: false, status: 404, error: 'طلب العميل غير موجود' };
+    if (!latestSheet || latestSheet.status !== 'open') {
+      return { ok: false, status: 400, code: 'SHEET_NOT_OPEN', error: 'لا يمكن حذف الطلب إلا بعد إعادة فتح الأوردر' };
+    }
+    if (latestOrder.fulfillmentStatus === 'cancelled') {
+      return { ok: false, status: 400, error: 'لا يمكن تعديل أو استبدال أصناف طلب ملغى؛ يرجى استرجاعه أولاً' };
+    }
+    return { ok: false, status: 400, error: 'تعذر حذف الطلب' };
+  }
+  return { ok: true };
 }

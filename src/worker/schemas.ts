@@ -303,14 +303,24 @@ export const createDailySheetSchema = z.object({
   notes: optionalText(500),
 });
 
+const expectedUpdatedAtField = z.string().trim().min(1).max(64).optional();
+
 export const updateDailySheetSchema = z
   .object({
     sheetNumber: z.string().trim().min(1).max(40).optional(),
     sheetDate: dateSchema.optional(),
     status: z.enum(['open', 'closed', 'archived']).optional(),
     notes: z.string().trim().max(500).nullable().optional(),
+    expectedUpdatedAt: expectedUpdatedAtField,
   })
-  .refine((value) => Object.values(value).some((item) => item !== undefined), 'لا توجد بيانات لتحديثها');
+  .refine(
+    (value) =>
+      value.sheetNumber !== undefined ||
+      value.sheetDate !== undefined ||
+      value.status !== undefined ||
+      value.notes !== undefined,
+    'لا توجد بيانات لتحديثها',
+  );
 
 const weightKgField = z.coerce.number().min(0).max(1_000_000).optional().default(0);
 
@@ -390,7 +400,12 @@ export const clientOrderSchema = z
   })
   .superRefine(requireSubMerchant);
 
-export const updateClientOrderSchema = z.object(clientOrderFields).superRefine(requireSubMerchant);
+export const updateClientOrderSchema = z
+  .object({
+    ...clientOrderFields,
+    expectedUpdatedAt: expectedUpdatedAtField,
+  })
+  .superRefine(requireSubMerchant);
 
 export const fulfillmentStatusSchema = z.object({
   status: z.enum(['pending', 'dispatched', 'cancelled']),
