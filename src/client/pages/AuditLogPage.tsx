@@ -102,7 +102,7 @@ export function AuditLogPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">سجل النشاط</h2>
-          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{total}</span>
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{total}</span>
         </div>
         <div className="flex items-center gap-2">
           <button type="button" onClick={() => void load(page)} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
@@ -169,7 +169,7 @@ export function AuditLogPage() {
                 return (
                   <React.Fragment key={row.id}>
                     <tr className="border-t border-slate-100 dark:border-slate-800">
-                      <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600 dark:text-slate-300">{formatCairoDateTime(row.createdAt)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-xs tabular-nums text-slate-600 dark:text-slate-300">{formatCairoDateTime(row.createdAt)}</td>
                       <td className="px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100">{row.actorFullName}<div className="font-medium text-slate-500" dir="ltr">@{row.actorUsername}</div></td>
                       <td className="px-3 py-2 text-xs">{auditModuleLabel(row.module)}</td>
                       <td className="px-3 py-2 text-xs font-bold">{auditActionLabel(row.action)}</td>
@@ -197,7 +197,7 @@ export function AuditLogPage() {
           </table>
         </div>
         <div className="flex items-center justify-between border-t border-slate-200 px-3 py-2 dark:border-slate-800">
-          <p className="text-xs font-bold text-slate-500">صفحة {page} من {pageCount}</p>
+          <p className="text-xs font-bold tabular-nums text-slate-500">صفحة {page} من {pageCount}</p>
           <div className="flex gap-1">
             <button type="button" disabled={page <= 1} onClick={() => void load(page - 1)} className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-40 dark:border-slate-700 dark:text-slate-200">السابق</button>
             <button type="button" disabled={page >= pageCount} onClick={() => void load(page + 1)} className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-40 dark:border-slate-700 dark:text-slate-200">التالي</button>

@@ -466,7 +466,8 @@ export function OrderEditorForm({
           <button type="button" onClick={onCancel} className="h-9 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white">إلغاء</button>
           <button type="submit" disabled={isSaving} className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-bold text-white disabled:opacity-60">
             {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            حفظ الطلب
+            <span>حفظ الطلب</span>
+            <kbd dir="ltr" className="hidden lg:inline-flex items-center rounded border border-white/30 bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-white/90">Ctrl+Enter</kbd>
           </button>
         </div>
       </div>

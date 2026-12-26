@@ -598,7 +598,7 @@ export function ReportsPage() {
                         <Fragment key={order.id}>
                           <tr className="cursor-pointer border-t border-slate-100 dark:border-slate-800" onClick={() => setOpenOrders((prev) => ({ ...prev, [order.id]: !open }))}>
                             <td className="px-3 py-2 font-mono">{open ? '⌃' : '⌄'} <span dir="ltr" className="inline-block tabular-nums">{order.sheetNumber}/{order.orderSequence}</span></td>
-                            <td className="px-3 py-2">{order.sheetDate}</td>
+                            <td className="px-3 py-2 tabular-nums">{order.sheetDate}</td>
                             <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">{order.customerName}</td>
                             <td className="px-3 py-2">{order.receiverName || '—'}</td>
                             <td className="px-3 py-2 tabular-nums">{formatCount(order.totalCartons)}</td>
@@ -612,9 +612,9 @@ export function ReportsPage() {
                             <tr className="bg-slate-50 dark:bg-slate-950/40">
                               <td colSpan={8} className="px-4 py-2">
                                 {(order.items ?? []).length === 0 ? <p className="text-xs text-slate-500">لا توجد أصناف.</p> : (
-                                  <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-200">
+                                  <ul className="space-y-1 text-xs tabular-nums text-slate-700 dark:text-slate-200">
                                     {order.items.map((item, index) => (
-                                      <li key={`${item.productCode}-${index}`}><span dir="ltr" className="font-mono">{item.productCode}</span> {item.productName} — {formatCount(item.cartonsQty)} كرتونة · {formatCount(item.totalPieces)} قطعة · {formatWeight(item.weightKg)} كجم</li>
+                                      <li key={`${item.productCode}-${index}`}><span dir="ltr" className="font-mono tabular-nums">{item.productCode}</span> {item.productName} — {formatCount(item.cartonsQty)} كرتونة · {formatCount(item.totalPieces)} قطعة · {formatWeight(item.weightKg)} كجم</li>
                                     ))}
                                   </ul>
                                 )}
@@ -657,7 +657,7 @@ export function ReportsPage() {
                     return (
                       <div key={product.productId} className={`${PRODUCT_ROW_GRID} px-4 py-2.5`}>
                         <div className="flex min-w-0 items-center gap-2">
-                          <span dir="ltr" className="rounded bg-blue-600 px-2 py-0.5 font-mono text-xs font-bold text-white">{product.productCode}</span>
+                          <span dir="ltr" className="rounded bg-blue-600 px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-white">{product.productCode}</span>
                           <span className="truncate text-sm font-bold text-slate-900 dark:text-white" title={product.productName}>{product.productName}</span>
                         </div>
                         <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300"><span className={`h-1.5 w-1.5 rounded-full ${modeDot(product.unitType)}`} />{ITEM_TYPE_LABELS_AR[product.unitType]}</span>
@@ -691,13 +691,13 @@ export function ReportsPage() {
                   <header onClick={() => setExpanded((prev) => ({ ...prev, [customer.customerId]: !open }))} className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 bg-slate-50/90 px-4 py-2.5 dark:bg-slate-800/60 ${open ? 'border-b border-slate-200/70 dark:border-slate-800' : ''}`}>
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="text-sm text-slate-500" aria-hidden="true">{open ? '⌃' : '⌄'}</span>
-                      <span dir="ltr" className="rounded-md bg-blue-600 px-2.5 py-0.5 font-mono text-xs font-bold text-white">{customer.clientCode}</span>
+                      <span dir="ltr" className="rounded-md bg-blue-600 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-white">{customer.clientCode}</span>
                       <span className="text-sm font-bold text-slate-900 dark:text-white">{customer.customerName}</span>
-                      <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">{formatCount(customer.ordersCount)} طلب</span>
-                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-100">خرج {formatCount(customer.dispatchedOrdersCount)}</span>
-                      <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950/70 dark:text-amber-100">متبقي {formatCount(customer.pendingOrdersCount)}</span>
+                      <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-slate-800 dark:text-slate-200">{formatCount(customer.ordersCount)} طلب</span>
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-100">خرج {formatCount(customer.dispatchedOrdersCount)}</span>
+                      <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-amber-900 dark:bg-amber-950/70 dark:text-amber-100">متبقي {formatCount(customer.pendingOrdersCount)}</span>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <div className="flex flex-wrap gap-1.5 text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
                       <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-950">{formatCount(customer.totalCartons)} كرتونة</span>
                       <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-950">{formatCount(customer.totalPieces)} قطعة</span>
                       <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-950">{formatCount(customer.totalWeightKg)} كجم</span>
@@ -734,7 +734,7 @@ export function ReportsPage() {
                                         <tr key={product.productId} className="border-t border-slate-200/80 dark:border-slate-700">
                                           <td className="px-2 py-1.5 text-slate-800 dark:text-slate-100">
                                             <div className="flex min-w-0 items-center gap-1.5">
-                                              <span dir="ltr" className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">{product.productCode}</span>
+                                              <span dir="ltr" className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{product.productCode}</span>
                                               <span className="truncate text-xs font-medium" title={product.productName}>{product.productName}</span>
                                             </div>
                                           </td>

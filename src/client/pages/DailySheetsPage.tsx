@@ -177,7 +177,7 @@ export function DailySheetsPage() {
       <section className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-950">
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-white">أوردر اليوم</h2>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">القادم: <span dir="ltr" className="font-mono font-bold">{nextNumber}</span></p>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">القادم: <span dir="ltr" className="font-mono font-bold tabular-nums">{nextNumber}</span></p>
         </div>
         <div className="inline-flex flex-wrap items-center overflow-hidden rounded-lg border border-slate-200 bg-white text-xs dark:border-slate-800 dark:bg-slate-900">
           <span className="tabular-nums px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200">إجمالي الأوردرات: {total.toLocaleString('en-US')}</span>

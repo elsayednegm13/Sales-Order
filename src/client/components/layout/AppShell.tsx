@@ -248,9 +248,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="flex shrink-0 items-center gap-2.5">
             {!authLoading && nextSheetNumber && (
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+              <div
+                title={`الأوردر القادم: ${nextSheetNumber}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600 sm:gap-1.5 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+              >
                 <Hash className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                <span>الأوردر القادم:</span>
+                <span className="hidden sm:inline">الأوردر القادم:</span>
                 <span dir="ltr" className="tabular-nums font-bold text-slate-900 dark:text-white">
                   {nextSheetNumber}
                 </span>

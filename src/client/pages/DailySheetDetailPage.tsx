@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Copy, FileSpreadsheet, Pencil, Plus, Printer, Search, Trash2 } from 'lucide-react';
+import { CopyPlus, FileSpreadsheet, MessageSquareText, Pencil, Plus, Printer, Search, Trash2 } from 'lucide-react';
 import { api, ApiClientError } from '@/client/lib/api';
 import { exportOrderSheetExcel } from '@/client/lib/sheetExport';
 import { useExcelExport } from '@/client/lib/useExcelExport';
@@ -36,6 +36,20 @@ interface DraftLine {
   notes: string;
 }
 
+interface OrderDraftSnapshotInput {
+  customerId: string;
+  deliveryType: DeliveryType;
+  subMerchantId: string;
+  recipientName: string;
+  deliveryPhone: string;
+  deliveryLocation: string;
+  trucksCount: string;
+  representativeName: string;
+  warehouseRef: string;
+  orderNotes: string;
+  lines: ReadonlyArray<DraftLine>;
+}
+
 const fieldClass =
   'w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
 
@@ -49,14 +63,37 @@ function formatCount(value: number): string {
   return value.toLocaleString('en-US');
 }
 
-function orderSubtotalLabel(order: ClientOrderDetailDTO): string {
-  if (order.totalCartons > 0) {
-    const parts = [`${order.totalCartons} كرتونة`, `${order.totalPieces} قطعة`];
-    if (order.totalWeightKg > 0) parts.push(`${order.totalWeightKg} كجم`);
-    return `الإجمالي: ${parts.join(' • ')}`;
+function splitContainerCounts(
+  items: ReadonlyArray<{ orderMode: OrderMode; cartonsQty: number }>,
+  fallbackTotalCartons = 0
+): { cartons: number; bags: number } {
+  if (items.length === 0) return { cartons: fallbackTotalCartons, bags: 0 };
+  let cartons = 0;
+  let bags = 0;
+  for (const item of items) {
+    if (item.orderMode === 'bag') bags += item.cartonsQty;
+    else if (item.orderMode === 'carton') cartons += item.cartonsQty;
   }
-  if (order.totalWeightKg > 0) return `الإجمالي: ${order.totalWeightKg} كجم`;
-  return `الإجمالي: ${order.totalPieces} قطعة`;
+  return { cartons, bags };
+}
+
+function formatTotalsSummary(totals: { cartons: number; bags: number; pieces: number; kg: number }): string {
+  const parts: string[] = [];
+  if (totals.cartons > 0) parts.push(`${formatCount(totals.cartons)} كرتونة`);
+  if (totals.bags > 0) parts.push(`${formatCount(totals.bags)} كيس`);
+  if (totals.pieces > 0) parts.push(`${formatCount(totals.pieces)} قطعة`);
+  if (totals.kg > 0) parts.push(`${formatCount(totals.kg)} كجم`);
+  return parts.length > 0 ? parts.join(' · ') : '0 قطعة';
+}
+
+function orderSubtotalLabel(order: ClientOrderDetailDTO): string {
+  const { cartons, bags } = splitContainerCounts(order.items, order.totalCartons);
+  return `الإجمالي: ${formatTotalsSummary({
+    cartons,
+    bags,
+    pieces: order.totalPieces,
+    kg: order.totalWeightKg,
+  })}`;
 }
 
 function deliveryLabel(order: ClientOrderDetailDTO): string {
@@ -72,6 +109,114 @@ function deliveryLabel(order: ClientOrderDetailDTO): string {
 
 function displayDeliveryPhone(order: ClientOrderDetailDTO): string {
   return order.deliveryPhone.trim() || (order.deliveryType === 'sub_merchant' ? order.subMerchantPhone?.trim() || '' : '');
+}
+
+function formatWhatsAppItemLine(item: ClientOrderDetailDTO['items'][number], idx: number): string {
+  let qtyText: string;
+  if (item.orderMode === 'kg') {
+    const parts: string[] = [];
+    if (item.totalPieces > 0) parts.push(`${formatCount(item.totalPieces)} قطعة`);
+    parts.push(`${formatCount(item.weightKg)} كجم`);
+    qtyText = parts.join(' · ');
+  } else if (item.orderMode === 'piece') {
+    qtyText = `${formatCount(item.totalPieces)} قطعة`;
+  } else {
+    const unitLabel = item.orderMode === 'bag' ? 'كيس' : 'كرتونة';
+    qtyText = `${formatCount(item.cartonsQty)} ${unitLabel} (${formatCount(item.totalPieces)} قطعة)`;
+  }
+  const notePart = item.notes?.trim() ? ` — ${item.notes.trim()}` : '';
+  return `${idx + 1}. ${item.productName} (${item.productCode}) — ${qtyText}${notePart}`;
+}
+
+function formatWhatsAppOrderSummary(sheetNumber: string, index: number, order: ClientOrderDetailDTO): string {
+  const summaryLines: string[] = [];
+  const statusSuffix =
+    order.fulfillmentStatus === 'cancelled'
+      ? ' [ملغي]'
+      : order.fulfillmentStatus === 'dispatched'
+        ? ' [تم الخروج]'
+        : '';
+  summaryLines.push(`أوردر #${sheetNumber}/${index}${statusSuffix}`);
+  summaryLines.push(`العميل: ${order.customerName} (${order.customerCode})`);
+
+  const phone = displayDeliveryPhone(order);
+  summaryLines.push(`التسليم: ${deliveryLabel(order)}${phone ? ` — ${phone}` : ''}`);
+  if (order.deliveryLocation.trim()) {
+    summaryLines.push(`العنوان: ${order.deliveryLocation.trim()}`);
+  }
+
+  const logisticsParts: string[] = [];
+  if (order.representativeName?.trim()) logisticsParts.push(`المندوب: ${order.representativeName.trim()}`);
+  if (order.trucksCount > 0) logisticsParts.push(`السيارات: ${formatCount(order.trucksCount)}`);
+  if (order.warehouseRef?.trim()) logisticsParts.push(`مرجع المخزن: ${order.warehouseRef.trim()}`);
+  if (logisticsParts.length > 0) {
+    summaryLines.push(logisticsParts.join(' · '));
+  }
+
+  summaryLines.push('الأصناف:');
+  order.items.forEach((item, idx) => {
+    summaryLines.push(formatWhatsAppItemLine(item, idx));
+  });
+  summaryLines.push(orderSubtotalLabel(order));
+  if (order.notes?.trim()) {
+    summaryLines.push(`ملاحظات: ${order.notes.trim()}`);
+  }
+  return summaryLines.join('\n');
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to off-screen textarea when Clipboard API is unavailable or blocked.
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.setAttribute('aria-hidden', 'true');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-9999px';
+  textarea.style.left = '-9999px';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  textarea.setSelectionRange(0, text.length);
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return copied;
+}
+
+function serializeOrderDraft(draft: OrderDraftSnapshotInput): string {
+  return JSON.stringify({
+    customerId: draft.customerId,
+    deliveryType: draft.deliveryType,
+    subMerchantId: draft.subMerchantId,
+    recipientName: draft.recipientName,
+    deliveryPhone: draft.deliveryPhone,
+    deliveryLocation: draft.deliveryLocation,
+    trucksCount: draft.trucksCount,
+    representativeName: draft.representativeName,
+    warehouseRef: draft.warehouseRef,
+    orderNotes: draft.orderNotes,
+    lines: draft.lines.map((line) => ({
+      productId: line.productId,
+      orderMode: line.orderMode,
+      cartonsQty: line.cartonsQty,
+      loosePiecesQty: line.loosePiecesQty,
+      weightKg: line.weightKg,
+      notes: line.notes,
+    })),
+  });
 }
 
 function modeDotClass(mode: OrderMode): string {
@@ -156,6 +301,8 @@ export function DailySheetDetailPage() {
   const [pendingConfirm, setPendingConfirm] = useState<null | { kind: 'cancel' | 'restore'; orderId: number; label: string }>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [initialDraftSnapshot, setInitialDraftSnapshot] = useState<string | null>(null);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const loadedOnce = useRef(false);
   const etagRef = useRef<string | null>(null);
   const [quickCustomerOpen, setQuickCustomerOpen] = useState(false);
@@ -220,7 +367,7 @@ export function DailySheetDetailPage() {
   }, [load]);
 
   useSilentAutoRefresh({
-    paused: editor !== null || sheetMetaOpen || printOpen || pendingConfirm !== null || quickCustomerOpen || quickMerchantOpen || quickProductOpen,
+    paused: editor !== null || sheetMetaOpen || printOpen || pendingConfirm !== null || discardConfirmOpen || quickCustomerOpen || quickMerchantOpen || quickProductOpen,
     resetKey: id,
     onTick: async (signal) => {
       if (!Number.isFinite(id)) return;
@@ -276,6 +423,17 @@ export function DailySheetDetailPage() {
   const locked = sheet?.status === 'archived' || sheet?.status === 'closed';
   const productsById = useMemo(() => new Map(products.map((item) => [item.id, item])), [products]);
 
+  const sheetContainerTotals = useMemo(() => {
+    const activeOrders = (sheet?.orders ?? []).filter((order) => order.fulfillmentStatus !== 'cancelled');
+    return activeOrders.reduce(
+      (acc, order) => {
+        const counts = splitContainerCounts(order.items, order.totalCartons);
+        return { cartons: acc.cartons + counts.cartons, bags: acc.bags + counts.bags };
+      },
+      { cartons: 0, bags: 0 }
+    );
+  }, [sheet?.orders]);
+
   const liveTotals = useMemo(() => {
     return lines.reduce(
       (sum, line) => {
@@ -289,14 +447,47 @@ export function DailySheetDetailPage() {
           weightKg: Number(line.weightKg) || 0,
         });
         return {
-          cartons: sum.cartons + totals.cartonsQty,
+          cartons: sum.cartons + (line.orderMode === 'carton' ? totals.cartonsQty : 0),
+          bags: sum.bags + (line.orderMode === 'bag' ? totals.cartonsQty : 0),
           pieces: sum.pieces + totals.totalPieces,
           kg: sum.kg + totals.weightKg,
         };
       },
-      { cartons: 0, pieces: 0, kg: 0 }
+      { cartons: 0, bags: 0, pieces: 0, kg: 0 }
     );
   }, [lines, productsById]);
+
+  const currentDraftSnapshot = useMemo(() => {
+    if (!editor) return null;
+    return serializeOrderDraft({
+      customerId,
+      deliveryType,
+      subMerchantId,
+      recipientName,
+      deliveryPhone,
+      deliveryLocation,
+      trucksCount,
+      representativeName,
+      warehouseRef,
+      orderNotes,
+      lines,
+    });
+  }, [
+    customerId,
+    deliveryLocation,
+    deliveryPhone,
+    deliveryType,
+    editor,
+    lines,
+    orderNotes,
+    recipientName,
+    representativeName,
+    subMerchantId,
+    trucksCount,
+    warehouseRef,
+  ]);
+
+  const isEditorDirty = Boolean(editor && initialDraftSnapshot !== null && currentDraftSnapshot !== initialDraftSnapshot);
 
   const fillFromCustomer = (nextCustomerId: string, type: DeliveryType) => {
     const customer = customers.find((item) => item.id === Number(nextCustomerId));
@@ -306,56 +497,186 @@ export function DailySheetDetailPage() {
     setDeliveryLocation(customer.defaultLocation ?? '');
   };
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
+    const initialLines = [blankLine()];
+    const initialDraft: OrderDraftSnapshotInput = {
+      customerId: '',
+      deliveryType: 'client_warehouse',
+      subMerchantId: '',
+      recipientName: '',
+      deliveryPhone: '',
+      deliveryLocation: '',
+      trucksCount: '1',
+      representativeName: '',
+      warehouseRef: '',
+      orderNotes: '',
+      lines: initialLines,
+    };
     setEditor({});
-    setCustomerId('');
-    setDeliveryType('client_warehouse');
-    setSubMerchantId('');
-    setRecipientName('');
-    setDeliveryPhone('');
-    setDeliveryLocation('');
-    setTrucksCount('1');
-    setRepresentativeName('');
-    setWarehouseRef('');
-    setOrderNotes('');
-    setLines([blankLine()]);
+    setCustomerId(initialDraft.customerId);
+    setDeliveryType(initialDraft.deliveryType);
+    setSubMerchantId(initialDraft.subMerchantId);
+    setRecipientName(initialDraft.recipientName);
+    setDeliveryPhone(initialDraft.deliveryPhone);
+    setDeliveryLocation(initialDraft.deliveryLocation);
+    setTrucksCount(initialDraft.trucksCount);
+    setRepresentativeName(initialDraft.representativeName);
+    setWarehouseRef(initialDraft.warehouseRef);
+    setOrderNotes(initialDraft.orderNotes);
+    setLines(initialLines);
     setFormError(null);
-  };
+    setDiscardConfirmOpen(false);
+    setInitialDraftSnapshot(serializeOrderDraft(initialDraft));
+  }, []);
 
-  const fillFromOrder = useCallback((order: ClientOrderDetailDTO, freshKeys = false) => {
-    setCustomerId(String(order.customerId));
-    setDeliveryType(order.deliveryType);
-    setSubMerchantId(order.subMerchantId ? String(order.subMerchantId) : '');
-    setRecipientName(order.recipientName ?? '');
-    setDeliveryPhone(order.deliveryPhone);
-    setDeliveryLocation(order.deliveryLocation);
-    setTrucksCount(String(order.trucksCount || 1));
-    setRepresentativeName(order.representativeName ?? '');
-    setWarehouseRef(order.warehouseRef ?? '');
-    setOrderNotes(order.notes ?? '');
-    setLines(
-      order.items.map((item, index) => ({
-        key: freshKeys ? `copy-${order.id}-${index}-${item.productId}` : String(item.id),
-        productId: String(item.productId),
-        orderMode: item.orderMode,
-        cartonsQty: String(item.cartonsQty),
-        loosePiecesQty: String(item.totalPieces),
-        weightKg: item.weightKg ? String(item.weightKg) : '',
-        notes: item.notes ?? '',
-      }))
-    );
+  const applyOrderDraft = useCallback((order: ClientOrderDetailDTO, draftLines: DraftLine[]) => {
+    const draft: OrderDraftSnapshotInput = {
+      customerId: String(order.customerId),
+      deliveryType: order.deliveryType,
+      subMerchantId: order.subMerchantId ? String(order.subMerchantId) : '',
+      recipientName: order.recipientName ?? '',
+      deliveryPhone: order.deliveryPhone,
+      deliveryLocation: order.deliveryLocation,
+      trucksCount: String(order.trucksCount || 1),
+      representativeName: order.representativeName ?? '',
+      warehouseRef: order.warehouseRef ?? '',
+      orderNotes: order.notes ?? '',
+      lines: draftLines,
+    };
+    setCustomerId(draft.customerId);
+    setDeliveryType(draft.deliveryType);
+    setSubMerchantId(draft.subMerchantId);
+    setRecipientName(draft.recipientName);
+    setDeliveryPhone(draft.deliveryPhone);
+    setDeliveryLocation(draft.deliveryLocation);
+    setTrucksCount(draft.trucksCount);
+    setRepresentativeName(draft.representativeName);
+    setWarehouseRef(draft.warehouseRef);
+    setOrderNotes(draft.orderNotes);
+    setLines(draftLines);
     setFormError(null);
+    setDiscardConfirmOpen(false);
+    setInitialDraftSnapshot(serializeOrderDraft(draft));
   }, []);
 
   const openEdit = useCallback((order: ClientOrderDetailDTO) => {
+    const draftLines: DraftLine[] = order.items.map((item) => ({
+      key: String(item.id),
+      productId: String(item.productId),
+      orderMode: item.orderMode,
+      cartonsQty: String(item.cartonsQty),
+      loosePiecesQty: String(item.totalPieces),
+      weightKg: item.weightKg ? String(item.weightKg) : '',
+      notes: item.notes ?? '',
+    }));
     setEditor({ orderId: order.id });
-    fillFromOrder(order);
-  }, [fillFromOrder]);
+    applyOrderDraft(order, draftLines.length > 0 ? draftLines : [blankLine()]);
+  }, [applyOrderDraft]);
 
   const duplicateOrder = useCallback((order: ClientOrderDetailDTO) => {
+    if (locked || !canCreateOrder) return;
+    const activeItems = order.items.filter((item) => productsById.has(item.productId));
+    const skippedItems = order.items.filter((item) => !productsById.has(item.productId));
+    const draftLines: DraftLine[] = activeItems.length > 0
+      ? activeItems.map((item, index) => ({
+          key: `copy-${order.id}-${index}-${item.productId}`,
+          productId: String(item.productId),
+          orderMode: item.orderMode,
+          cartonsQty: String(item.cartonsQty),
+          loosePiecesQty: String(item.totalPieces),
+          weightKg: item.weightKg ? String(item.weightKg) : '',
+          notes: item.notes ?? '',
+        }))
+      : [blankLine()];
     setEditor({});
-    fillFromOrder(order, true);
-  }, [fillFromOrder]);
+    applyOrderDraft(order, draftLines);
+    if (skippedItems.length > 0) {
+      const preview = skippedItems.map((item) => item.productCode || item.productName).slice(0, 3).join('، ');
+      const extra = skippedItems.length > 3 ? ` (+${skippedItems.length - 3})` : '';
+      notify(`تنبيه: تم استبعاد ${skippedItems.length} صنف غير نشط من الطلب المكرر (${preview}${extra})`, 'error');
+    }
+  }, [applyOrderDraft, canCreateOrder, locked, notify, productsById]);
+
+  const closeEditorImmediately = useCallback(() => {
+    setDiscardConfirmOpen(false);
+    if (editor?.orderId) anchorOrderId.current = editor.orderId;
+    setEditor(null);
+    setInitialDraftSnapshot(null);
+  }, [editor?.orderId]);
+
+  const requestCloseEditor = useCallback(() => {
+    if (!editor) return;
+    if (!isEditorDirty) {
+      closeEditorImmediately();
+      return;
+    }
+    setDiscardConfirmOpen(true);
+  }, [closeEditorImmediately, editor, isEditorDirty]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (event.defaultPrevented) return;
+        if (discardConfirmOpen || pendingConfirm !== null || printOpen) return;
+        if (quickProductOpen) {
+          setQuickProductOpen(false);
+          return;
+        }
+        if (quickMerchantOpen) {
+          setQuickMerchantOpen(false);
+          return;
+        }
+        if (quickCustomerOpen) {
+          setQuickCustomerOpen(false);
+          return;
+        }
+        if (editor !== null && !isSaving) {
+          event.preventDefault();
+          requestCloseEditor();
+        }
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === 'KeyN') {
+        if (
+          locked ||
+          !canCreateOrder ||
+          editor !== null ||
+          sheetMetaOpen ||
+          printOpen ||
+          pendingConfirm !== null ||
+          discardConfirmOpen ||
+          quickCustomerOpen ||
+          quickMerchantOpen ||
+          quickProductOpen
+        ) {
+          return;
+        }
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+          return;
+        }
+        event.preventDefault();
+        openCreate();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    canCreateOrder,
+    discardConfirmOpen,
+    editor,
+    isSaving,
+    locked,
+    openCreate,
+    pendingConfirm,
+    printOpen,
+    quickCustomerOpen,
+    quickMerchantOpen,
+    quickProductOpen,
+    requestCloseEditor,
+    sheetMetaOpen,
+  ]);
 
   const toggleClosed = async () => {
     if (savingOrderRef.current || isSaving) return;
@@ -456,6 +777,8 @@ export function DailySheetDetailPage() {
         await api.dailyOrders.create({ ...payload, dailySheetId: sheet.id });
         notify('تمت إضافة طلب العميل');
       }
+      setDiscardConfirmOpen(false);
+      setInitialDraftSnapshot(null);
       setEditor(null);
       await load();
     } catch (err) {
@@ -507,6 +830,14 @@ export function DailySheetDetailPage() {
   const handleDeleteOrder = useCallback((orderId: number) => {
     void removeOrder(orderId);
   }, [removeOrder]);
+
+  const handleCopyWhatsApp = useCallback((currentSheetNumber: string, index: number, order: ClientOrderDetailDTO) => {
+    const text = formatWhatsAppOrderSummary(currentSheetNumber, index, order);
+    void copyTextToClipboard(text).then((ok) => {
+      if (ok) notify('تم نسخ ملخص الطلب');
+      else notify('تعذر نسخ ملخص الطلب', 'error');
+    });
+  }, [notify]);
 
   const submitConfirm = async () => {
     if (!pendingConfirm || confirmBusy) return;
@@ -648,7 +979,7 @@ export function DailySheetDetailPage() {
       lines={lines}
       formError={formError}
       isSaving={isSaving}
-      liveLabel={`المعاينة: ${liveTotals.cartons} كرتونة · ${liveTotals.pieces} قطعة${liveTotals.kg > 0 ? ` · ${liveTotals.kg} كجم` : ''}`}
+      liveLabel={`المعاينة: ${formatCount(liveTotals.cartons)} كرتونة${liveTotals.bags > 0 ? ` · ${formatCount(liveTotals.bags)} كيس` : ''} · ${formatCount(liveTotals.pieces)} قطعة${liveTotals.kg > 0 ? ` · ${formatCount(liveTotals.kg)} كجم` : ''}`}
       onCustomer={(customer) => {
         setCustomerId(String(customer.id));
         setSubMerchantId('');
@@ -689,10 +1020,7 @@ export function DailySheetDetailPage() {
         setQuickMerchantOpen(true);
       } : undefined}
       onQuickProduct={canManageCatalog ? openQuickProduct : undefined}
-      onCancel={() => {
-        if (editor?.orderId) anchorOrderId.current = editor.orderId;
-        setEditor(null);
-      }}
+      onCancel={requestCloseEditor}
       onSubmit={saveOrder}
     />
   );
@@ -730,14 +1058,14 @@ export function DailySheetDetailPage() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Link to="/daily-sheets" className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200">← أوردرات اليوم</Link>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">أوردر اليوم #{sheet.sheetNumber}</h2>
-              <span dir="ltr" className="rounded-md border border-slate-200 px-2 py-0.5 font-mono text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">{sheet.sheetDate}</span>
+              <h2 className="tabular-nums text-base font-bold text-slate-900 dark:text-white">أوردر اليوم #{sheet.sheetNumber}</h2>
+              <span dir="ltr" className="tabular-nums rounded-md border border-slate-200 px-2 py-0.5 font-mono text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">{sheet.sheetDate}</span>
               <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${sheet.status === 'open' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>
                 {sheet.status === 'open' ? 'مفتوح' : sheet.status === 'closed' ? 'مغلق' : 'مؤرشف'}
               </span>
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200">خرج {fulfillmentCounts.dispatched}</span>
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950/70 dark:text-amber-100">متبقي {fulfillmentCounts.pending}</span>
-              <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950/70 dark:text-red-200">ملغي {fulfillmentCounts.cancelled}</span>
+              <span className="tabular-nums rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200">خرج {fulfillmentCounts.dispatched}</span>
+              <span className="tabular-nums rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950/70 dark:text-amber-100">متبقي {fulfillmentCounts.pending}</span>
+              <span className="tabular-nums rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950/70 dark:text-red-200">ملغي {fulfillmentCounts.cancelled}</span>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1">
               {([
@@ -773,7 +1101,13 @@ export function DailySheetDetailPage() {
           <div className="inline-flex flex-wrap items-center self-start overflow-hidden rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 lg:shrink-0 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
             <span className="tabular-nums px-3 py-1.5">الطلبات: {formatCount(sheet.orders.length - fulfillmentCounts.cancelled)}</span>
             <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
-            <span className="tabular-nums px-3 py-1.5">الكراتين: {formatCount(sheet.totalCartons)}</span>
+            <span className="tabular-nums px-3 py-1.5">الكراتين: {formatCount(sheetContainerTotals.cartons)}</span>
+            {sheetContainerTotals.bags > 0 && (
+              <>
+                <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+                <span className="tabular-nums px-3 py-1.5">الأكياس: {formatCount(sheetContainerTotals.bags)}</span>
+              </>
+            )}
             <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
             <span className="tabular-nums px-3 py-1.5">القطع: {formatCount(sheet.totalPieces)}</span>
             <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
@@ -819,7 +1153,9 @@ export function DailySheetDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             {canCreateOrder && !locked && (
               <button type="button" onClick={openCreate} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-bold text-white">
-                <Plus className="h-3.5 w-3.5" />إضافة طلب
+                <Plus className="h-3.5 w-3.5" />
+                <span>إضافة طلب</span>
+                <kbd dir="ltr" className="hidden lg:inline-flex items-center rounded border border-white/30 bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-white/90">Alt+N</kbd>
               </button>
             )}
             {canPrint && (
@@ -874,6 +1210,7 @@ export function DailySheetDetailPage() {
                 onEdit={openEdit}
                 onDuplicate={duplicateOrder}
                 onDelete={handleDeleteOrder}
+                onCopyWhatsApp={handleCopyWhatsApp}
               />
             );
           })}
@@ -885,7 +1222,7 @@ export function DailySheetDetailPage() {
           className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-4"
           role="dialog"
           aria-modal="true"
-          onClick={() => setEditor(null)}
+          onClick={requestCloseEditor}
         >
           <div
             className="flex max-h-[90dvh] w-full max-w-5xl flex-col overflow-hidden [&_form>:first-child]:sticky [&_form>:first-child]:top-0 [&_form>:first-child]:z-10 [&_form>:first-child]:shrink-0 [&_form>:first-child]:bg-white dark:[&_form>:first-child]:bg-slate-900 [&_form>:last-child]:sticky [&_form>:last-child]:bottom-0 [&_form>:last-child]:z-10 [&_form>:last-child]:shrink-0 [&_form>:last-child]:bg-white dark:[&_form>:last-child]:bg-slate-900"
@@ -898,6 +1235,16 @@ export function DailySheetDetailPage() {
         </div>
       )}
       <PrintSelectionModal open={printOpen} initialSheetId={sheet.id} onClose={() => setPrintOpen(false)} />
+      <ConfirmDialog
+        open={discardConfirmOpen}
+        title="تجاهل التعديلات غير المحفوظة؟"
+        description="لديك تعديلات لم تُحفظ في هذا الطلب. هل تريد إغلاق النموذج وفقدانها؟"
+        confirmLabel="تجاهل التعديلات"
+        cancelLabel="العودة للتعديل"
+        variant="warning"
+        onConfirm={closeEditorImmediately}
+        onCancel={() => setDiscardConfirmOpen(false)}
+      />
       <ConfirmDialog
         open={pendingConfirm?.kind === 'cancel'}
         title={`تأكيد إلغاء الطلب ${pendingConfirm?.label ?? ''}`}
@@ -1038,6 +1385,7 @@ const OrderCard = memo(function OrderCard({
   onEdit,
   onDuplicate,
   onDelete,
+  onCopyWhatsApp,
 }: {
   order: ClientOrderDetailDTO;
   index: number;
@@ -1055,6 +1403,7 @@ const OrderCard = memo(function OrderCard({
   onEdit: (order: ClientOrderDetailDTO) => void;
   onDuplicate: (order: ClientOrderDetailDTO) => void;
   onDelete: (orderId: number) => void;
+  onCopyWhatsApp: (sheetNumber: string, index: number, order: ClientOrderDetailDTO) => void;
 }) {
   const displayPhone = displayDeliveryPhone(order);
   const archived = sheetStatus === 'archived';
@@ -1062,17 +1411,23 @@ const OrderCard = memo(function OrderCard({
   const cancelled = order.fulfillmentStatus === 'cancelled';
   const toggleLabel = order.fulfillmentStatus === 'dispatched' ? 'متبقي' : 'تم الخروج';
   const orderLabel = `${sheetNumber}/${index} — ${order.customerName}`;
+  const statusStripClass =
+    order.fulfillmentStatus === 'dispatched'
+      ? 'border-r-[3px] border-r-emerald-500 dark:border-r-emerald-400'
+      : cancelled
+        ? 'border-r-[3px] border-r-slate-400 dark:border-r-slate-500'
+        : 'border-r-[3px] border-r-amber-500 dark:border-r-amber-400';
 
   return (
     <article
       data-order-anchor={order.id}
-      className={`overflow-hidden rounded-xl border shadow-2xs transition-shadow hover:shadow-md ${cancelled ? 'border-red-200 bg-red-50/70 dark:border-red-900/70 dark:bg-red-950/30' : 'border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900'}`}
+      className={`overflow-hidden rounded-xl border shadow-2xs transition-shadow hover:shadow-md ${cancelled ? 'border-red-200 bg-red-50/70 dark:border-red-900/70 dark:bg-red-950/30' : 'border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900'} ${statusStripClass}`}
     >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 bg-slate-50/90 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-800/60">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span dir="ltr" className="rounded-md bg-blue-600 px-2.5 py-0.5 font-mono text-xs font-bold text-white">{sheetNumber}/{index}</span>
+          <span dir="ltr" className="tabular-nums rounded-md bg-blue-600 px-2.5 py-0.5 font-mono text-xs font-bold text-white">{sheetNumber}/{index}</span>
           <span className="text-sm font-bold text-slate-900 dark:text-white">{order.customerName}</span>
-          <span dir="ltr" className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-xs text-slate-600 dark:bg-slate-900 dark:text-slate-300">{order.customerCode}</span>
+          <span dir="ltr" className="tabular-nums rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-xs text-slate-600 dark:bg-slate-900 dark:text-slate-300">{order.customerCode}</span>
           <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${order.fulfillmentStatus === 'dispatched' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200' : cancelled ? 'bg-red-600 text-white dark:bg-red-700 dark:text-red-50' : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-100'}`}>
             {order.fulfillmentStatus === 'dispatched' ? 'تم الخروج' : cancelled ? 'ملغي' : 'متبقي'}
           </span>
@@ -1080,7 +1435,7 @@ const OrderCard = memo(function OrderCard({
           <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${order.deliveryType === 'sub_merchant' ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200' : 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'}`}>{deliveryLabel(order)}</span>
           <span className="text-xs text-slate-600 dark:text-slate-300">
             {order.deliveryLocation}
-            {displayPhone ? <span dir="ltr">{` · ${displayPhone}`}</span> : null}
+            {displayPhone ? <span dir="ltr" className="tabular-nums">{` · ${displayPhone}`}</span> : null}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1116,33 +1471,40 @@ const OrderCard = memo(function OrderCard({
               )}
             </div>
           )}
-          <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">{orderSubtotalLabel(order)}</span>
-          {!locked && (
-            <div className="no-print inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-800">
-              {canEditOrder && (
-                <button type="button" title="Edit" aria-label="تعديل" onClick={() => onEdit(order)} className={iconActionClass}>
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-              )}
-              {canCreateOrder && (
-                <button type="button" title="Duplicate" aria-label="تكرار" onClick={() => onDuplicate(order)} className={iconActionClass}>
-                  <Copy className="h-3.5 w-3.5" />
-                </button>
-              )}
-              {canDeleteOrder && (
-                <button type="button" title="Delete" aria-label="حذف" onClick={() => onDelete(order.id)} className={`${iconActionClass} hover:bg-red-50 hover:text-red-700 dark:hover:!bg-red-950/70 dark:hover:!text-red-200`}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          )}
+          <span className="tabular-nums rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">{orderSubtotalLabel(order)}</span>
+          <div className="no-print inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-800">
+            <button
+              type="button"
+              title="نسخ ملخص واتساب"
+              aria-label="نسخ ملخص واتساب"
+              onClick={() => onCopyWhatsApp(sheetNumber, index, order)}
+              className={`${iconActionClass} hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/70 dark:hover:text-emerald-200`}
+            >
+              <MessageSquareText className="h-3.5 w-3.5" />
+            </button>
+            {!locked && canEditOrder && (
+              <button type="button" title="تعديل الطلب" aria-label="تعديل" onClick={() => onEdit(order)} className={iconActionClass}>
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!locked && canCreateOrder && (
+              <button type="button" title="تكرار الطلب" aria-label="تكرار الطلب" onClick={() => onDuplicate(order)} className={iconActionClass}>
+                <CopyPlus className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!locked && canDeleteOrder && (
+              <button type="button" title="حذف الطلب" aria-label="حذف" onClick={() => onDelete(order.id)} className={`${iconActionClass} hover:bg-red-50 hover:text-red-700 dark:hover:!bg-red-950/70 dark:hover:!text-red-200`}>
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </header>
       <div className="divide-y divide-slate-100 dark:divide-slate-800/60">
         {order.items.map((item) => (
           <div key={item.id} className="grid grid-cols-12 items-center gap-3 px-4 py-2 hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
             <div className="col-span-12 flex min-w-0 items-center gap-2 sm:col-span-5">
-              <span dir="ltr" className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{item.productCode}</span>
+              <span dir="ltr" className="tabular-nums shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{item.productCode}</span>
               <span className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{item.productName}</span>
             </div>
             <div className="col-span-12 flex flex-wrap items-center gap-4 text-xs tabular-nums sm:col-span-5 sm:text-sm">

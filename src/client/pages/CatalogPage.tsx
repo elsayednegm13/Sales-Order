@@ -425,7 +425,7 @@ export function CatalogPage() {
                         <span className={`h-1.5 w-1.5 rounded-full ${product.itemType === 'bag' ? 'bg-indigo-500' : product.itemType === 'piece' ? 'bg-amber-500' : product.itemType === 'kg' ? 'bg-emerald-500' : 'bg-blue-500'}`} />
                         {ITEM_TYPE_LABELS_AR[product.itemType]}
                       </span>
-                      <span className="font-semibold text-slate-700 dark:text-slate-200">{requiresPacking(product.itemType) ? `التعبئة القياسية: ${formatPackingLabel(product.packingCapacity, product.itemType)}` : formatWeightLabel(product.weight)}</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">{requiresPacking(product.itemType) ? formatPackingLabel(product.packingCapacity, product.itemType) : formatWeightLabel(product.weight)}</span>
                       <span className="text-slate-500 dark:text-slate-400">{GRADE_LABELS_AR[product.grade]}</span>
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${product.isActive ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>{product.isActive ? 'نشط' : 'موقوف'}</span>
                     </div>

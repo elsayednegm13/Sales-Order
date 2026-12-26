@@ -297,7 +297,11 @@ export function SearchCombobox<T>({
               setOpen(true);
             }
           } else if (event.key === 'Escape') {
-            setOpen(false);
+            if (open) {
+              event.preventDefault();
+              event.stopPropagation();
+              setOpen(false);
+            }
           }
         }}
         className={dense
