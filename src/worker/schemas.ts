@@ -266,6 +266,12 @@ export const updateSettingsSchema = z
   })
   .strict();
 
+export const downloadBackupSchema = z
+  .object({
+    includeAuditLogs: z.boolean().optional().default(false),
+  })
+  .strict();
+
 const passwordField = z.string().min(6).max(128);
 
 export const passwordResetRequestSchema = z.object({

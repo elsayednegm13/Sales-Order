@@ -1,5 +1,7 @@
 import type {
   ApiErrorResponse,
+  BackupCountsDTO,
+  BackupStatusDTO,
   CreateClientOrderDTO,
   CreateCustomerDTO,
   CreateDailySheetDTO,
@@ -246,6 +248,98 @@ export const api = {
       });
       invalidateQueries(['settings']);
       return result;
+    },
+
+    async backupStatus(): Promise<BackupStatusDTO> {
+      return requestJson<BackupStatusDTO>('/api/settings/backup/status');
+    },
+
+    async downloadBackup(options: { includeAuditLogs?: boolean } = {}): Promise<{
+      filename: string;
+      counts: BackupCountsDTO;
+      exportedAtCairo: string;
+      auditLogsTruncated: boolean;
+    }> {
+      forgetLegacyToken();
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), 30_000);
+      try {
+        const response = await fetch('/api/settings/backup', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ includeAuditLogs: Boolean(options.includeAuditLogs) }),
+          signal: timeout.signal,
+        });
+
+        if (!response.ok) {
+          const isJson = response.headers.get('content-type')?.includes('application/json');
+          const errPayload = (isJson ? await response.json() : null) as ApiErrorResponse | null;
+          if (response.status === 401) {
+            window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+          }
+          throw new ApiClientError(
+            errPayload?.error || 'تعذر تنزيل النسخة الاحتياطية، يرجى المحاولة مرة أخرى',
+            response.status,
+            errPayload?.code,
+          );
+        }
+
+        const disposition = response.headers.get('content-disposition') ?? '';
+        const filenameMatch = /filename="([^"]+)"/i.exec(disposition);
+        const filename = filenameMatch?.[1]?.trim() || 'nana-secret-backup.json';
+
+        const text = await response.text();
+        let counts: BackupCountsDTO = {
+          systemSettings: 0,
+          users: 0,
+          products: 0,
+          customers: 0,
+          subMerchants: 0,
+          dailySheets: 0,
+          clientOrders: 0,
+          orderItems: 0,
+          auditLogs: 0,
+        };
+        let exportedAtCairo = '';
+        let auditLogsTruncated = false;
+        try {
+          const parsed = JSON.parse(text) as {
+            counts?: Partial<BackupCountsDTO>;
+            exportedAtCairo?: string;
+            auditLogsTruncated?: boolean;
+          };
+          if (parsed.counts) {
+            counts = { ...counts, ...parsed.counts };
+          }
+          if (typeof parsed.exportedAtCairo === 'string') {
+            exportedAtCairo = parsed.exportedAtCairo;
+          }
+          auditLogsTruncated = Boolean(parsed.auditLogsTruncated);
+        } catch {
+          // Proceed with raw blob download even if metadata preview parse fails.
+        }
+
+        const blob = new Blob([text], { type: 'application/json; charset=utf-8' });
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = filename;
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+        return { filename, counts, exportedAtCairo, auditLogsTruncated };
+      } catch (error) {
+        if (timeout.signal.aborted) {
+          throw new ApiClientError('انتهت مهلة تنزيل النسخة الاحتياطية، يرجى المحاولة مرة أخرى', 0, 'TIMEOUT');
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   },
 

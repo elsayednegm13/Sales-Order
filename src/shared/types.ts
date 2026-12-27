@@ -320,57 +320,6 @@ export interface CreateClientOrderDTO {
   warehouseRef?: string | null;
   notes?: string | null;
   items: OrderItemInputDTO[];
-  expectedUpdatedAt?: string;
-}
-
-export interface GlobalSearchOrderDTO {
-  id: number;
-  dailySheetId: number;
-  sheetNumber: string;
-  sheetDate: string;
-  customerName: string;
-  customerCode: string;
-  deliveryType: DeliveryType;
-  recipientLabel: string;
-  deliveryPhone: string;
-  deliveryLocation: string;
-  warehouseRef: string | null;
-  fulfillmentStatus: FulfillmentStatus;
-}
-
-export interface GlobalSearchCustomerDTO {
-  id: number;
-  clientCode: string;
-  name: string;
-  defaultPhone: string | null;
-  defaultLocation: string | null;
-}
-
-export interface GlobalSearchSubMerchantDTO {
-  id: number;
-  customerId: number;
-  customerCode: string;
-  customerName: string;
-  name: string;
-  phone: string | null;
-  location: string | null;
-}
-
-export interface GlobalSearchProductDTO {
-  id: number;
-  code: string;
-  name: string;
-  itemType: ItemType;
-  packingCapacity: number;
-  isActive: boolean;
-}
-
-export interface GlobalSearchResponseDTO {
-  query: string;
-  orders: GlobalSearchOrderDTO[];
-  customers: GlobalSearchCustomerDTO[];
-  subMerchants: GlobalSearchSubMerchantDTO[];
-  products: GlobalSearchProductDTO[];
 }
 
 export type ReportPeriod = 'daily' | 'monthly' | 'yearly' | 'custom';
@@ -614,4 +563,120 @@ export interface GlobalSearchResponseDTO {
   customers: GlobalSearchCustomerDTO[];
   subMerchants: GlobalSearchSubMerchantDTO[];
   products: GlobalSearchProductDTO[];
+}
+
+export interface BackupCountsDTO {
+  systemSettings: number;
+  users: number;
+  products: number;
+  customers: number;
+  subMerchants: number;
+  dailySheets: number;
+  clientOrders: number;
+  orderItems: number;
+  auditLogs: number;
+}
+
+export interface BackupStatusDTO {
+  lastBackup: null | {
+    exportedAt: string;
+    exportedAtCairo: string;
+    filename: string;
+    actorFullName: string;
+    actorUsername: string;
+    includeAuditLogs: boolean;
+    counts: BackupCountsDTO;
+  };
+}
+
+export interface SystemBackupPayloadDTO {
+  format: 'nana-secret-backup';
+  schemaVersion: 1;
+  exportedAt: string;
+  exportedAtCairo: string;
+  exportedBy: {
+    id: number;
+    username: string;
+    fullName: string;
+  };
+  includeAuditLogs: boolean;
+  auditLogsTruncated: boolean;
+  counts: BackupCountsDTO;
+  data: {
+    systemSettings: SystemSettingsDTO[];
+    users: UserDTO[];
+    products: ProductDTO[];
+    customers: Array<{
+      id: number;
+      clientCode: string;
+      name: string;
+      defaultPhone: string | null;
+      defaultLocation: string | null;
+      representativeName: string | null;
+      createdAt: string;
+    }>;
+    subMerchants: SubMerchantDTO[];
+    dailySheets: Array<{
+      id: number;
+      sheetNumber: string;
+      sheetDate: string;
+      status: DailySheetStatus;
+      totalCartons: number;
+      totalPieces: number;
+      totalWeightKg: number;
+      notes: string | null;
+      createdBy: number | null;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    clientOrders: Array<{
+      id: number;
+      dailySheetId: number;
+      customerId: number;
+      deliveryType: DeliveryType;
+      subMerchantId: number | null;
+      recipientName: string | null;
+      deliveryPhone: string;
+      deliveryLocation: string;
+      trucksCount: number;
+      representativeName: string | null;
+      warehouseRef: string | null;
+      notes: string | null;
+      totalCartons: number;
+      totalPieces: number;
+      totalWeightKg: number;
+      fulfillmentStatus: FulfillmentStatus;
+      dispatchedAt: string | null;
+      cancelledAt: string | null;
+      cancelReason: string | null;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    orderItems: Array<{
+      id: number;
+      clientOrderId: number;
+      productId: number;
+      orderMode: OrderMode;
+      cartonsQty: number;
+      packingCapacitySnapshot: number;
+      totalPieces: number;
+      weightKg: number;
+      notes: string | null;
+    }>;
+    auditLogs: Array<{
+      id: number;
+      createdAt: number;
+      actorUserId: number | null;
+      actorUsername: string;
+      actorFullName: string;
+      module: string;
+      action: string;
+      entityType: string | null;
+      entityId: string | null;
+      entityLabel: string | null;
+      summary: string;
+      detailsJson: string | null;
+      ipAddress: string | null;
+    }>;
+  };
 }

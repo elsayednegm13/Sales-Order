@@ -39,6 +39,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   generate_recovery_codes: 'توليد رموز الطوارئ',
   update_settings: 'تعديل الإعدادات',
   upload_branding: 'رفع الشعار أو الأيقونة',
+  download_backup: 'تنزيل نسخة احتياطية',
 };
 
 export interface AuditActorOption {
@@ -148,6 +149,22 @@ export function describeAuditDetails(details: Record<string, unknown> | null): s
   }
   if (details.fromStatus || details.toStatus) {
     lines.push(`الحالة: ${labelValue(details.fromStatus)} ← ${labelValue(details.toStatus)}`);
+  }
+  if (typeof details.filename === 'string') {
+    lines.push(`الملف: ${details.filename}`);
+  }
+  if (typeof details.includeAuditLogs === 'boolean') {
+    lines.push(details.includeAuditLogs ? 'شامل سجل النشاط' : 'بدون سجل النشاط');
+  }
+  if (details.counts && typeof details.counts === 'object') {
+    const counts = details.counts as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof counts.dailySheets === 'number') parts.push(`${counts.dailySheets} شيت`);
+    if (typeof counts.clientOrders === 'number') parts.push(`${counts.clientOrders} طلب`);
+    if (typeof counts.products === 'number') parts.push(`${counts.products} صنف`);
+    if (typeof counts.customers === 'number') parts.push(`${counts.customers} عميل`);
+    if (typeof counts.auditLogs === 'number' && counts.auditLogs > 0) parts.push(`${counts.auditLogs} سجل نشاط`);
+    if (parts.length > 0) lines.push(`المحتوى: ${parts.join(' · ')}`);
   }
   return lines;
 }
