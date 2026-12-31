@@ -5,6 +5,10 @@
 </p>
 
 <p align="center">
+  Built by <a href="https://elsayednegm.site">Elsayed Negm</a>. More projects and case studies on elsayednegm.site.
+</p>
+
+<p align="center">
   <a href="https://workers.cloudflare.com/"><img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white" /></a>
   <a href="https://developers.cloudflare.com/d1/"><img alt="Cloudflare D1" src="https://img.shields.io/badge/Cloudflare-D1-F38020?logo=cloudflare&logoColor=white" /></a>
   <a href="https://developers.cloudflare.com/r2/"><img alt="Cloudflare R2" src="https://img.shields.io/badge/Cloudflare-R2-F38020?logo=cloudflare&logoColor=white" /></a>
